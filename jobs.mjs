@@ -1,0 +1,185 @@
+import fs from 'node:fs'
+import { gzipSync, gunzipSync } from 'node:zlib'
+
+const boards = {
+  'Software': 'stripe figma notion:r ramp:r robinhood airbnb lyft duolingo coinbase pinterest databricks cloudflare mongodb dropbox discord instacart scaleai reddit linear:r replit:r 1password:r perplexity:r',
+  'Finance': 'point72 janestreet sofi',
+  'Legal': 'aclu harvey:r',
+  'Engineering': 'formlabs redwoodmaterials flexport doordashusa'
+}
+const names = {doordashusa:'DoorDash',janestreet:'Jane Street',scaleai:'Scale AI',point72:'Point72',redwoodmaterials:'Redwood Materials', '1password':'1Password'}
+const sources = Object.entries(boards).flatMap(([sector,slugs])=>slugs.split(' ').map(s=>({slug:s.split(':')[0],ash:s.endsWith(':r'),sector})))
+for(const s of sources) if(['stripe','ramp','robinhood','coinbase'].includes(s.slug)) s.sector='Finance'
+export const key = str => str.toLowerCase().replace(/[^a-z0-9]+/g,'')
+export function jobURL(input){
+  let u = new URL(input)
+  if(u.protocol!=='https:'||u.username||u.password||u.href.length>2048) throw Error('Use a public HTTPS posting link.')
+  for(const k of [...u.searchParams.keys()]) if(/^(utm_.+|ref|source|gh_src|trk|trackingId|refId|lever-source|fbclid|gclid)$/i.test(k)) u.searchParams.delete(k)
+  u.searchParams.sort()
+  return u
+}
+export function identity(input){
+  const u=jobURL(input)
+  const path=u.pathname.replace(/\/+$/,'')
+  const gh=u.searchParams.get('gh_jid')||(/^(?:job-)?boards(?:\.eu)?\.greenhouse\.io$/.test(u.hostname)&&path.match(/\/jobs\/(\d+)/)?.[1])
+  if(gh&&/^\d+$/.test(gh))return 'gh:'+gh
+  if(u.hostname==='jobs.ashbyhq.com'||u.hostname==='jobs.lever.co')return u.host+path.replace(/\/(application|apply)$/,'').toLowerCase()
+  if(u.hostname.endsWith('.linkedin.com')){
+    const id=u.searchParams.get('currentJobId')||path.match(/\/jobs\/view\/(?:.*-)?(\d+)$/)?.[1]
+    if(id)return 'li:'+id
+  }
+  return u.host.replace(/^www\./,'')+path+u.search+(/^#\/?(job|position|opening)/i.test(u.hash)?u.hash:'')
+}
+function decode(s){
+  return s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi,(m,n)=>n[0]==='#'?String.fromCodePoint(Math.min(0x10ffff,parseInt(n.slice(1).replace(/^x/i,'0x')))):({amp:'&',quot:'"',lt:'<',gt:'>',apos:"'",nbsp:' ',ndash:'–',rsquo:'’',mdash:'—',bull:'•'})[n]||m)
+}
+function plain(html){
+  return decode(decode(html).replace(/<li\b[^>]*>/gi,'\n• ').replace(/<\/?(p|div|br|h[1-6]|ul|ol)\b[^>]*>/gi,'\n').replace(/<[^>]*>/g,'')).split('\n').map(t=>t.replace(/\s+/g,' ').trim()).filter(Boolean).join('\n').slice(0,30000)
+}
+const ghAPI='https://boards-api.greenhouse.io/v1/boards/'
+async function get(url){
+  let res=await fetch(url,{signal:AbortSignal.timeout(22000),redirect:'error'})
+  if(!res.ok)throw Error('Board unavailable')
+  return res.json()
+}
+export async function questions(url){
+  let u=jobURL(url), id=identity(url)
+  let slug=jobs.get(id)?.slug
+  if(!slug&&u.hostname.endsWith('.greenhouse.io'))slug=u.pathname.split('/')[1]
+  if(!id.startsWith('gh:')||!slug||!/^[-\w]+$/.test(slug))return null
+  const res=await get(ghAPI+slug+'/jobs/'+id.slice(3)+'?questions=true')
+  return {title:res.title,company:res.company_name||slug,deadline:res.application_deadline?.slice(0,10),fields:(res.questions||[]).map(q=>({
+    label:q.label,required:q.required,type:q.fields?.[0]?.type,choices:q.fields?.[0]?.values?.map(v=>v.label)||[]
+  }))}
+}
+function deadlineFromText(text){
+  const match=text.match(/(?:application (?:window )?(?:deadline|closes?)|apply by|applications (?:are )?due)[: ]+(?:on )?((?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, 20\d\d)/i)
+  return match?new Date(match[1]+' UTC').toISOString().slice(0,10):''
+}
+export function normalize(j,s){
+  const url=jobURL(j.absolute_url||j.jobUrl).href, title=decode(j.title.trim())
+  const location=(j.location?.name||j.location||'Location unspecified').replace(/\s*[•;]\s*/g,' · ')
+  const description=j.descriptionPlain?.trim().slice(0,30000)||plain(j.content||'')
+  const text=title+' '+description
+  const intern=/\b(interns?|internships?|co-op|summer (analyst|associate|student|program|clerk))\b/i.test(title)||j.employmentType==='Intern'
+  const graduate=/new grad|early career|university grad|entry.level|recent grad|graduate (program|engineer)|campus hire/i.test(title)
+  const senior=/\b(senior|sr|staff|lead|manager|director|principal|vp|head|chief)\b/i.test(title)
+  const type=intern?'Internship':/part.time|contract(or)?\b|temporary|freelance/i.test(title+' '+j.employmentType)?'Other':'Full-time'
+  const mode=({Remote:'Remote',Hybrid:'Hybrid',OnSite:'In-person'})[j.workplaceType]||(/hybrid/i.test(location+' '+title)?'Hybrid':/remote/i.test(location+' '+title)||j.isRemote?'Remote':/on.site|in.person/i.test(location+' '+title)?'In-person':/\bhybrid (role|schedule|work|position|model|office)/i.test(description)?'Hybrid':/\b(fully remote|remote.first|100% remote)\b/i.test(description)?'Remote':/\b(on.site (role|position)|5 days (a |per )?week in (the )?office|fully in.office)\b/i.test(description)?'In-person':'')
+  const salary=j.compensation?.summaryComponents?.find(c=>c.currencyCode==='USD'&&c.interval==='1 YEAR'&&c.compensationType==='Salary')
+  const band=description.match(/\$([\d,]{5,7})\s*(?:USD)?\s*(?:-|to|–|—)\s*\$([\d,]{5,7})\b/i)
+  const min=salary?.minValue||Number(band?.[1].replaceAll(',',''))||0,max=salary?.maxValue||Number(band?.[2].replaceAll(',',''))||0
+  const annual=!!salary||min>=15000&&max>=min&&!/CAD|AUD|SGD|HKD|per month|monthly|per week/i.test(description.slice(Math.max(0,band?.index-35),band?.index+70))
+  const noSponsor=/no (immigration |visa )?sponsorship|without (requiring )?(visa )?sponsorship|(?:cannot|unable to|do not|not able to|not eligible for|will not) (?:provide |offer )?(?:visa |immigration )?sponsor/i.test(description)
+  const sponsor=noSponsor?'No sponsorship':/we (can |do |will )?(provide |offer )?(visa |immigration )?sponsor|visa sponsorship (is )?available/i.test(description)?'Sponsorship offered':''
+  const years=[...new Set([...text.matchAll(/(?:graduat\w*|class of|degree)[^.\n]{0,90}?\b(20[2-4]\d)\b(?:[^.\n]{0,35}?\b(20[2-4]\d)\b)?/gi)].flatMap(m=>m.slice(1)).filter(Boolean))]
+  return {id:identity(url),url,title,slug:s.slug,sector:s.sector,company:names[s.slug]||j.company_name||s.slug[0].toUpperCase()+s.slug.slice(1),location,description,type,mode,min:annual?min:0,max:annual?max:0,sponsor,years,level:intern?'Student':graduate||/\b(junior|jr|associate|analyst i)\b/i.test(title)?'Entry level':senior?'Senior':'Other',graduate,posted:j.first_published||j.publishedAt||j.updated_at,deadline:j.application_deadline?.slice(0,10)||deadlineFromText(description)}
+}
+export let jobs=new Map(), refreshing=false, lastUpdate=0
+const cache='.data/listings.gz'
+export function loadCache(){
+  if(fs.existsSync(cache))try{
+    const data=JSON.parse(gunzipSync(fs.readFileSync(cache)))
+    jobs=new Map(data.listings.map(j=>[j.id,j]))
+    lastUpdate=data.time
+  }catch{console.warn('Refreshing unreadable job cache')}
+}
+export async function refresh(){
+  if(refreshing||Date.now()-lastUpdate<30*60000)return
+  refreshing=true
+  let remaining=sources.slice(), count=0
+  async function next(){
+    while(remaining.length){
+      const s=remaining.shift()
+      try{
+        const json=await get(s.ash?'https://api.ashbyhq.com/posting-api/job-board/'+s.slug+'?includeCompensation=true':ghAPI+s.slug+'/jobs?content=true')
+        const listings=json.jobs.filter(j=>j.isListed!==false&&j.title).map(j=>normalize(j,s))
+        for(const [id,j] of jobs)if(j.slug===s.slug)jobs.delete(id)
+        for(const j of listings)jobs.set(j.id,j)
+        count++
+      }catch(e){console.warn(s.slug,e.message)}
+    }
+  }
+  try{
+    await Promise.all(Array.from({length:5},next))
+    if(count){
+      lastUpdate=Date.now()
+      fs.mkdirSync('.data',{recursive:true,mode:0o700})
+      fs.writeFileSync(cache,gzipSync(JSON.stringify({time:lastUpdate,listings:[...jobs.values()]}),{level:2}))
+      console.log(jobs.size,'jobs from',count,'updated boards')
+    }
+  }finally{refreshing=false}
+}
+
+const families=[
+  /law|legal|litigation|counsel|attorney|paralegal|compliance/i,
+  /financ|banking|investment|accounting|capital markets|treasury|equity|trading|audit/i,
+  /engineer|developer|software|programmer/i,
+  /design|ux|ui\/ux/i, /marketing|brand|communications/i
+]
+function words(title){
+  return title.toLowerCase().split(/[^\p{L}\d+#]+/u).filter(w=>w.length>2&&!/^(intern(ship)?|new|grad(uate)?|summer|spring|fall|the|and|20\d\d)$/.test(w))
+}
+function matches(query,j){
+  if(!query)return true
+  const q=query.toLowerCase().trim()
+  const target=(j.title+' '+j.company).toLowerCase()
+  if(target.includes(q))return true
+  return q.split(/\s+/).every(term=>{
+    const pattern={law:families[0],legal:families[0],finance:families[1],engineering:families[2],engineer:families[2],internship:/\bintern/i}[term]
+    return pattern instanceof RegExp?pattern.test(j.title):target.includes(term)
+  })
+}
+export function search(f={},state={}){
+  const {profile={},records=[]}=state
+  const examples=records.filter(r=>r.kind!=='saved')
+  const companies=new Set([...(profile.companies||[]),...examples.map(r=>r.company)].map(key).filter(Boolean))
+  const sectors=new Set(sources.filter(s=>companies.has(s.slug)||companies.has(key(names[s.slug]||''))).map(s=>s.sector))
+  for(const company of companies){
+    if(/google|apple|amazon|meta|microsoft|adobe|netflix|oracle|salesforce|nvidia/.test(company))sectors.add('Software')
+    if(/goldmansachs|morganstanley|bankofamerica|jpmorgan|wellsfargo|blackrock|capitalone|barclays/.test(company))sectors.add('Finance')
+    if(/law|legal|kirkland|latham|davispolk|skadden|attorney/.test(company))sectors.add('Legal')
+  }
+  const terms=new Set(examples.flatMap(r=>words(r.title)))
+  const themes=families.filter(p=>examples.some(r=>p.test(r.title)))
+  const applied=new Set(records.filter(r=>r.kind==='applied').map(r=>r.id))
+  const candidates=[]
+  for(const j of jobs.values()){
+    if(applied.has(j.id)||j.deadline&&j.deadline<new Date().toISOString().slice(0,10))continue
+    if(!matches(f.q,j)||f.location&&!j.location.toLowerCase().includes(f.location.trim().toLowerCase()))continue
+    if(f.type&&f.type!=='Both'&&f.type!==j.type||f.mode&&f.mode!==j.mode||f.level&&f.level!==j.level||f.min&&j.max<Number(f.min)||f.year&&!j.years.includes(f.year)||f.sponsor&&j.sponsor!==f.sponsor)continue
+    let score=(j.graduate||j.type==='Internship'?60:j.level==='Entry level'?35:0)+(/phd|master.s|high school|mba/i.test(j.title)?-14:0)
+    if(/\b(san francisco|new york|boston|chicago|seattle|austin|united states|remote)\b/i.test(j.location))score+=3
+    if(/^(software engineer(,|ing)? (new grad|intern)|product design intern|finance & strategy intern|legal intern|financial analyst intern)/i.test(j.title))score+=8
+    if(f.similar&&!companies.has(key(j.company))&&!sectors.has(j.sector)&&!themes.some(p=>p.test(j.title))&&!words(j.title).some(w=>terms.has(w)))continue
+    if(profile.q&&matches(profile.q,j))score+=80
+    if(profile.type===j.type)score+=75
+    if(profile.type==='Full-time'&&j.graduate)score+=65
+    if(profile.type==='Internship'&&/phd|master.s|mba|high school/i.test(j.title))score-=50
+    if(profile.level===j.level)score+=15
+    if(profile.mode===j.mode&&j.mode)score+=10
+    if(profile.location&&j.location.toLowerCase().includes(profile.location.toLowerCase()))score+=15
+    if(profile.year&&j.years.includes(profile.year))score+=10
+    if(profile.min&&j.max>=Number(profile.min))score+=10
+    if(profile.sponsor&&j.sponsor===profile.sponsor)score+=12
+    if(companies.has(key(j.company))||companies.has(j.slug))score+=45
+    else if(sectors.has(j.sector))score+=10
+    if(themes.some(p=>p.test(j.title)))score+=22
+    score+=words(j.title).filter(w=>terms.has(w)).length*17
+    candidates.push({j,score})
+  }
+  const recent=(a,b)=>Date.parse(b.j.posted)-Date.parse(a.j.posted)||a.j.id.localeCompare(b.j.id)
+  if(f.sort==='Newest') candidates.sort(recent)
+  else if(f.sort==='Highest salary') candidates.sort((a,b)=>b.j.max-a.j.max||recent(a,b))
+  else{
+    candidates.sort((a,b)=>b.score-a.score||recent(a,b))
+    const seen=new Map()
+    for(const item of candidates){
+      const count=seen.get(item.j.slug)||0
+      seen.set(item.j.slug,count+1)
+      item.score-=Math.min(25,count*9)
+    }
+    candidates.sort((a,b)=>b.score-a.score||recent(a,b))
+  }
+  return candidates.map(c=>c.j)
+}
