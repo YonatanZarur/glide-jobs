@@ -145,6 +145,7 @@ export function search(f={},state={}){
   const applied=new Set(records.filter(r=>r.kind==='applied').map(r=>r.id))
   const candidates=[]
   for(const j of jobs.values()){
+    if(f.days>0&&!(Date.parse(j.posted)>=Date.now()-f.days*86400000))continue
     if(applied.has(j.id)||j.deadline&&j.deadline<new Date().toISOString().slice(0,10))continue
     if(!matches(f.q,j)||f.location&&!j.location.toLowerCase().includes(f.location.trim().toLowerCase()))continue
     if(f.type&&f.type!=='Both'&&f.type!==j.type||f.mode&&f.mode!==j.mode||f.level&&f.level!==j.level||f.min&&j.max<Number(f.min)||f.year&&!j.years.includes(f.year)||f.sponsor&&j.sponsor!==f.sponsor)continue

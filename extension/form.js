@@ -5,11 +5,20 @@ function inspectForm(expectedURL, instructions=null, resume=null){
  const entries=[]
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
  const visible=e=>!e.disabled&&!e.readOnly&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
- const getLabel=e=>txt(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ const labelText=e=>{
+   const label=e.labels?.[0]
+   if(!label?.contains?.(e))return txt(label)
+   const copy=label.cloneNode(true)
+   copy.querySelectorAll('select,textarea,input').forEach(node=>node.remove())
+   return txt(copy)
+ }
+ const getLabel=e=>labelText(e)||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ const selectable=o=>o.value&&!o.disabled&&!o.parentElement?.disabled
  const nodes=[...document.querySelectorAll('input,select,textarea')]
  const seen=new Set()
  for(const e of nodes){
    if(['submit','button','hidden','reset','image','password','search'].includes(e.type))continue
+   if(e.disabled||e.readOnly)continue
    if(!visible(e)&&!(e.type==='file'&&e.labels?.[0]&&visible(e.labels[0])))continue
    let label=getLabel(e),choices=[],group=[e],manual=false
    if(e.type==='radio'){
@@ -21,8 +30,8 @@ function inspectForm(expectedURL, instructions=null, resume=null){
      manual=!e.name||!label||choices.some(c=>!c)||new Set(choices).size!==choices.length
      if(group.some(n=>n.checked))continue
    }else if(e.type==='select-one'){
-     choices=[...e.options].filter(o=>o.value&&!o.disabled).map(o=>o.text.trim())
-     manual=new Set(choices).size!==choices.length
+     choices=[...e.options].filter(selectable).map(o=>o.text.trim())
+     manual=!choices.length||new Set(choices).size!==choices.length
      if(e.value)continue
    }else if(e.type==='checkbox'){if(e.checked)continue;manual=true}
    else if(e.value)continue
@@ -47,6 +56,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    }else{
      if(e.value||getLabel(e).trim()!==f.label)continue
      if(f.type==='file'){
+       if(e.accept&&!e.accept.split(',').some(t=>['application/pdf','.pdf','application/*','*/*'].includes(t.trim().toLowerCase())))continue
        if(!f.resume||!resume||resume.name!==f.value)continue
        const transfer=new DataTransfer()
        transfer.items.add(new File([Uint8Array.from(atob(resume.data),x=>x.charCodeAt(0))],resume.name,{type:'application/pdf'}))
@@ -54,7 +64,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
      }else{
        if(!visible(e))continue
        let value=f.value
-       if(f.type==='select-one')value=[...e.options].find(o=>o.text.trim()===value&&!o.disabled)?.value
+       if(f.type==='select-one')value=[...e.options].find(o=>selectable(o)&&o.text.trim()===value)?.value
        if(!value||e.maxLength>=0&&value.length>e.maxLength)continue
        const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value')?.set
        if(!set)continue

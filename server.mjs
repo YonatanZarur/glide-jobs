@@ -3,8 +3,10 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {Vault,fail} from './vault.mjs'
 import {jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
-import {clean,resolve} from './answers.mjs'
+import {settings,candidates,usage,matchQuestion} from './match.mjs'
+import {clean,resolve,option,jobOnly} from './answers.mjs'
 
+const ai=settings()
 const port=Number(process.env.PORT||4317)
 const host='127.0.0.1:'+port
 const vault=new Vault(process.env.GLIDE_DATA||'.data/users')
@@ -47,8 +49,13 @@ function saveAnswers(state,items,scope=''){
   for(const a of items){
     const label=str(a.label,1000),value=str(a.value,12000)
     if(!label||!value)fail('Enter both a question and an answer.')
-    const idScope=a.local?scope:''
-    const old=state.answers.find(x=>x.uid===a.uid||clean(x.label)===clean(label)&&x.scope===idScope)
+    const editing=a.uid&&state.answers.find(x=>x.uid===a.uid)
+    if(a.uid&&!editing)fail('Answer no longer exists.',409)
+    const idScope=editing?.scope??(a.local||jobOnly(label)?scope:'')
+    if(!idScope&&jobOnly(label))fail('Save this answer on the application so it stays with that job.')
+    const matches=state.answers.filter(x=>clean(x.label)===clean(label)&&x.scope===idScope)
+    if(!editing&&matches.length>1)fail('Resolve conflicting answers in the answer library first.')
+    const old=editing||matches[0]
     const item={label,value,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
     if(old)Object.assign(old,item)
     else state.answers.push(item)
@@ -60,7 +67,7 @@ function remember(state,b,kind){
   if(r?.kind==='applied')fail('Already marked as applied. Autofill is locked for this job.',409)
   if(r&&kind==="draft"){
     if(str(b.title)&&!j)r.title=str(b.title)
-    if(str(b.company)&&!j)r.company=str(b.company)
+    if(str(b.company)&&!j&&b.company!==new URL(url).hostname)r.company=str(b.company)
     r.url=url
   }
   if(!r){
@@ -88,17 +95,26 @@ function handle(state,action,b){
       break
     }
     case 'prepare':{
-      if(b.fill&&b.account!==state.email)fail('Account changed. Reopen Glide.',409)
+      if((b.fill||b.account!==undefined)&&b.account!==state.email)fail('Account changed. Reopen Glide.',409)
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
       const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const seen=new Set(),duplicates=new Set()
+      for(const f of fields){
+        const key=clean(f.label)
+        if(seen.has(key))duplicates.add(key)
+        seen.add(key)
+      }
+      for(const f of fields)if(duplicates.has(clean(f.label)))f.manual=true
       const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id)).filter(Boolean)
       if(b.answers){
         const allowed=select().filter(f=>!f.manual&&!f.resume&&!f.value)
         saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)))).map(a=>({...a,uid:undefined})),r.id)
       }
       const plan=select()
+      usage(r)
+      if(ai)for(const f of plan)if(candidates(f,state.answers).length)f.matcher=ai.host
       r.missing=plan.filter(f=>!f.value).map(f=>f.label||'Unlabeled field')
       return {account:state.email,plan,record:r,resume:b.fill&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
     }
@@ -135,6 +151,34 @@ async function api(req,res,action){
     const meta=await questions(url).catch(()=>null)
     return {url,title:j?.title||record?.title||meta?.title,company:j?.company||record?.company||meta?.company,fields:meta?.fields,deadline:record?.deadline||j?.deadline||meta?.deadline}
   }
+  if(action==='match'){
+    if(!ai||b.account!==state.email)fail('Matching unavailable.',409)
+    const id=identity(link(b.url))
+    const existing=state.records.find(r=>r.id===id)
+    if(!existing)fail('Review the application first.',409)
+    const {plan}=handle({...state,records:[{...existing}]},'prepare',{url:b.url,fields:b.fields})
+    const field=plan.find(f=>f.index===b.index)
+    const bank=candidates(field,state.answers)
+    if(!bank.length)fail('No match needed.',409)
+    // Count an attempt even if the popup closes or the session expires mid-request.
+    const pending=usage(existing)
+    pending.calls++
+    pending.unknown++
+    vault.save(session,state)
+    const {delta,suggestion}=await matchQuestion(field.label,bank,ai)
+    // Re-read after network I/O to preserve concurrent profile and application edits.
+    if(vault.session(token)!==session)fail('Please sign in again.',401)
+    const latest=vault.read(session)
+    const job=latest.records.find(r=>r.id===id)
+    if(!job)fail('Application removed.',409)
+    const totals=usage(job)
+    if(totals.unknown<1)fail('Application changed.',409)
+    totals.unknown+=delta.unknown-1
+    for(const k of ['input','output','cost','unpriced'])totals[k]+=delta[k]
+    vault.save(session,latest)
+    const saved=suggestion&&latest.answers.find(a=>a.uid===suggestion.uid&&!a.scope&&a.label===suggestion.label&&a.value===suggestion.value)
+    return {ai:totals,suggestion:saved&&{label:saved.label,value:option(saved.value,field.choices)}}
+  }
   const result=handle(state,action,b)
   vault.save(session,state)
   return result||current(state)
@@ -148,6 +192,10 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
   try{
     if(req.headers.host!==host)fail('Use http://'+host,403)
+    if(req.url==='/usage.js'&&req.method==='GET'){
+      res.setHeader('Content-Type','text/javascript; charset=utf-8')
+      return res.end(fs.readFileSync('extension/usage.js'))
+    }
     const file=Object.hasOwn(files,req.url)&&files[req.url]
     if(file&&req.method==='GET'){
       res.setHeader('Content-Type',file[1]+'; charset=utf-8')

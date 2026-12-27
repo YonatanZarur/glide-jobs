@@ -1,3 +1,4 @@
+import {usageText} from '/usage.js'
 
 const $=s=>document.querySelector(s), main=$('#main'), modal=$('#modal')
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -94,7 +95,14 @@ function discover(){
  <section class="between heading"><div class="row"><h2 id="resultsTitle"></h2><span class="count" id="count">…</span></div>
  <div class="row">${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Best match','Newest','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
  <div id="chips"></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
- $('#search').onsubmit=e=>{e.preventDefault();Object.assign(filters,data(e.target));limit=12;results()}
+ $('#search').onsubmit=e=>{e.preventDefault();clearTimeout(debounce);Object.assign(filters,data(e.target));limit=12;results()}
+ const query=$('#search input[name=q]')
+ let debounce
+ query.oninput=()=>{
+   clearTimeout(debounce)
+   if(!query.value.trim())$('#search').requestSubmit()
+   else debounce=setTimeout(()=>{if(query.isConnected)$('#search').requestSubmit()},350)
+ }
  $('#sort').onchange=e=>{filters.sort=e.target.value;limit=12;results()}
  $('#search select').onchange=()=>$('#search').requestSubmit()
  results()
@@ -121,10 +129,17 @@ async function results(){
  const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort')
  $('#resultsTitle').textContent=active.length?'Search results':authenticated()?'Recommended jobs':'Explore jobs'
  $('#chips').innerHTML=active.length?`<div class="pills">${active.map(([k,v])=>button(esc((k==='min'?'$':k==='year'?'Class of ':'')+v)+icon('close',14),'chip','tag blue',k)).join('')}${button('Clear all','clear','link')}</div>`:''
- const res=await api('search',{...filters,limit})
+ if(!filters.q?.trim()){
+   list=[]
+   $('#resultsTitle').textContent='Enter a job title to see openings'
+   for(const id of ['count','results','more'])$('#'+id).replaceChildren()
+   return
+ }
+ const days=({'Any date':0,'Past month':30,'Past week':7})[filters.age]??(filters.type==='Internship'?7:0)
+ const res=await api('search',{...filters,days,limit})
  if(n!==serial||page!=='find')return
  list=res.items
- $('#count').textContent=res.total.toLocaleString('en-US')
+ $('#count').textContent=res.total.toLocaleString('en-US')+(days?' · '+days+' days':'')
  $('#results').innerHTML=list.map(card).join('')||(res.refreshing?blank('search','Finding openings…','Checking employer job boards.'):!res.lastUpdate?blank('search','Could not reach job boards','Check your connection and try again.',button('Retry','find')):blank('search','No matching jobs','Try a broader title, location, or fewer filters.',button('Reset filters','clear')))
  $('#more').innerHTML=list.length<res.total?button('Show more jobs '+icon('down'),'more'):''
  if(res.refreshing){clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>page==='find'&&results(),3500)}
@@ -135,7 +150,7 @@ function refinements(v){
 }
 function filterDialog(){
  Object.assign(filters,data($('#search')))
- show('Job filters',`<div class="two">${select('Job type','type',[['','All types'],...types.slice(1)],filters.type)}${refinements(filters)}</div>${user.records?.some(r=>r.kind!=='saved')||profile().companies?.length?`<label><input type="checkbox" name="similar" value="Similar roles" ${filters.similar?'checked':''}> Only show roles similar to my applications or target companies</label>`:''}<p class="small">Filters use the text and pay bands in employer listings. Choosing a salary, graduation year, work arrangement or sponsorship policy excludes jobs where that detail wasn’t identified.</p>`,'Apply filters',v=>{delete filters.similar;Object.assign(filters,v);limit=12;navigate('find')},button('Reset all','clear','link left'))
+ show('Job filters',`<div class="two">${select('Job type','type',[['','All types'],...types.slice(1)],filters.type)}${select('Posted','age',[['','Past week for internships'],'Past week','Past month','Any date'],filters.age)}${refinements(filters)}</div>${user.records?.some(r=>r.kind!=='saved')||profile().companies?.length?`<label><input type="checkbox" name="similar" value="Similar roles" ${filters.similar?'checked':''}> Only show roles similar to my applications or target companies</label>`:''}<p class="small">Filters use the text and pay bands in employer listings. Choosing a salary, graduation year, work arrangement or sponsorship policy excludes jobs where that detail wasn’t identified.</p>`,'Apply filters',v=>{delete filters.similar;Object.assign(filters,v);limit=12;navigate('find')},button('Reset all','clear','link left'))
 }
 async function showJob(id){
  const j=await api('detail',{id});detail=j
@@ -206,7 +221,7 @@ function account(){
  ${button('Delete account and data','delete','danger')}`)
 }
 function library(){
- show('Answer library',`<p class="small">Answers are matched by exact question wording. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
+ show('Answer library',`<p class="small">Glide checks your profile, exact wording and common variations locally. Save employer-specific answers on the application. Only the optional AI match button in Chrome uses tokens.</p>
  ${user.answers.map(a=>`<div class="record stack"><div><strong>${esc(a.label)}</strong><p>${esc(a.value)}</p><small>${a.scope?esc(record(a.scope)?.title):'All jobs'}</small></div><div class="row">${button('Edit','answer','link',a.uid)}${ib('trash','forget','Delete answer',a.uid)}</div></div>`).join('')}`,'',null,button('Add answer','answer','primary'))
 }
 function editAnswer(uid){
@@ -252,9 +267,9 @@ async function prepare(request){
  const missing=plan.filter(f=>!f.value&&!f.manual&&!f.resume)
  if(!missing.length)return ready(r,plan)
  show('A few questions for you',`<p class="small">${esc(r.company)} · ${esc(r.title)}<br>Glide won’t guess. Saved answers can be changed in your library.</p>
- ${missing.map(f=>`<div class="stack">${f.choices.length?select(f.label,'a'+f.index,[['','Choose an answer'],...f.choices]):area(f.label,'a'+f.index,'','Your answer')}<label class="small"><input type="checkbox" name="local${f.index}" ${/this (job|role|position|company)|why |sponsor|authorized|conflict|previously|worked for/i.test(f.label)?'checked':''}> Only use this answer for this job</label></div>`).join('')}`,
+ ${missing.map(f=>`<div class="stack">${f.choices.length?select(f.label,'a'+f.index,[['','Choose an answer'],...f.choices]):area(f.label,'a'+f.index,'','Your answer')}<label class="small"><input type="checkbox" name="local${f.index}" ${f.local?'checked':''} ${f.restricted?'disabled':''}> Only use this answer for this job</label></div>`).join('')}`,
  'Save answers',async b=>{
- const answers=missing.map(f=>({label:f.label,value:b['a'+f.index].trim(),local:!!b['local'+f.index]})).filter(a=>a.value)
+ const answers=missing.map(f=>({label:f.label,value:b['a'+f.index].trim(),local:f.restricted||!!b['local'+f.index]})).filter(a=>a.value)
  if(!answers.length)throw Error('Enter an answer or return to this job later.')
  await prepare({...request,answers})
  },button('Finish later','jobs','link left'))
@@ -262,7 +277,8 @@ async function prepare(request){
 function ready(r,plan=[]){
  header()
  show('Application review',`<div><h2>${esc(r.title)}</h2><p>${esc(r.company)}</p></div>
- ${plan.map(f=>`<div class="record"><strong>${esc(f.label)}</strong><p>${esc(f.value||'Complete on the employer site')}</p></div>`).join('')}
+ <p class="small">${usageText(r.ai)} · Only optional AI matching uses tokens.</p>
+ ${plan.map(f=>`<div class="record"><strong>${esc(f.label)}</strong><small> · ${esc(f.source)}</small><p>${esc(f.value||'Complete on the employer site')}</p></div>`).join('')}
  <div class="tip">Open the posting in Chrome, go to the application form and click Glide Autofill. Check the answers and submit yourself. Mark the job applied once you’re done.</div>
  ${guide()}`,'',null,button('Mark applied','applied','outline',r.id)+`<a class="primary button" href="${esc(r.url)}" rel="noopener noreferrer" target="_blank">Open posting ${icon('go',16)}</a>`)
 }
@@ -272,7 +288,7 @@ const labels={saved:'Saved',draft:'In progress',applied:'Applied'}
 function recordCard(r){
  const applied=r.kind==='applied'
  return `<div class="between record"><div><div class="tag ${applied?'green':'blue'}">${esc(labels[r.kind])}</div><h3>${esc(r.title)}</h3>
- <div class="small">${esc(r.company)}${r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div></div>
+ <div class="small">${esc(r.company)}${r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div><small>${usageText(r.ai)}</small></div>
  <div class="row">${applied?`<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Posting ${icon('go',15)}</a>`:button('Review','review','outline',r.id)+button('Mark applied','applied','subtle',r.id)}${ib('trash','remove','Remove job',r.id)}</div></div>`
 }
 function myJobs(){
