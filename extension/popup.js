@@ -1,3 +1,4 @@
+import {usageText} from './usage.js'
 import {inspectForm} from './form.js'
 
 const status=document.querySelector('#status'), form=document.querySelector('form')
@@ -23,11 +24,13 @@ async function start(){
  if(!request.fields.length)throw Error('No empty fields found. Open the application form directly. Embedded forms and custom controls may need manual entry.')
  const prepare=extra=>run(app,async (url,body)=>{
    if(location.href!==url)return {error:'Open the Glide dashboard first.'}
-   return await (await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json()
+   return await (await fetch(body.match?'/api/match':'/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json()
  },base,{...request,...extra})
- const {plan,account}=await prepare({})
+ const {plan,account,record}=await prepare({})
  if(!plan.length)throw Error('No empty fields match your autofill settings. Check the form manually.')
  message('Review what will be shared with '+new URL(tab.url).hostname+'. Uncheck any field to skip it. Glide never submits.')
+ const meter=add(form,'p',usageText(record.ai))
+ add(form,'small','Scanning, saved answers, uploads and filling use no AI tokens.')
  const inputs=[]
  for(const f of plan){
    const row=add(form,'section')
@@ -38,6 +41,7 @@ async function start(){
    check.disabled=!check.checked
    add(title,'strong',f.label||'Unlabeled field')
    if(!check.checked){add(row,'p','Complete this on the site.');continue}
+   add(row,'small',f.source)
    if(f.value){add(row,'p',f.value);inputs.push({f,check});continue}
    const input=add(row,f.choices.length?'select':'textarea')
    if(f.choices.length){
@@ -45,8 +49,30 @@ async function start(){
      f.choices.forEach(c=>input.add(new Option(c,c)))
    }else input.placeholder='Your answer'
    const label=add(row,'label'), local=add(label,'input')
-   local.type='checkbox';local.checked=/this (job|role|position|company)|why |sponsor|authorized|conflict|previously|worked for/i.test(f.label)
-   add(label,'span','Remember only for this job')
+   local.type='checkbox';local.checked=f.local;local.disabled=f.restricted
+   add(label,'span',f.restricted?'Only for this job':'Remember only for this job')
+   if(f.matcher){
+     add(row,'p','Optional AI sends this question and up to 12 reusable question labels to '+f.matcher+'. Uses tokens.')
+     const match=add(row,'button','Find a saved answer with AI')
+     match.type='button'
+     match.onclick=async()=>{
+       if(input.value.trim())return
+       match.disabled=true
+       match.textContent='Checking saved questions…'
+       try{
+         const result=await prepare({match:true,account,index:f.index})
+         meter.textContent=usageText(result.ai)
+         const a=result.suggestion
+         match.remove()
+         if(!a)return add(row,'p','No confirmed match. Enter your own answer.')
+         add(row,'p','Possible match · '+a.label+' — '+a.value)
+         const accept=add(row,'button','Use this answer for review')
+         accept.type='button'
+         accept.onclick=()=>{if(!input.value.trim()){input.value=a.value;accept.remove()}}
+       }catch(e){match.textContent=e.message}
+     }
+     input.oninput=()=>{if(match.isConnected&&!match.disabled)match.hidden=!!input.value.trim()}
+   }
    inputs.push({f,check,input,local})
  }
  const footer=add(form,'footer')
@@ -68,7 +94,13 @@ async function start(){
        return actual
      })
      const {done}=await run(tab,inspectForm,tab.url,approved,approved.some(f=>f.resume)?result.resume||null:null)
-     form.replaceChildren()
+     meter.textContent=usageText(result.record.ai)
+     form.replaceChildren(meter)
+     for(const f of approved){
+       const row=add(form,'section')
+       add(row,'strong',f.label)
+       add(row,'p',done.includes(f.index)?f.value:'Skipped · Check on the site')
+     }
      message('Filled '+done.length+' of '+approved.length+' selected fields. Review remaining questions, submit on the site, then mark this job applied in Glide.')
    }catch(e){note.textContent=e.message;submit.disabled=false}
  }
