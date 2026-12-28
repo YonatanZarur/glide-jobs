@@ -41,7 +41,26 @@ function inspectForm(expectedURL, instructions=null, resume=null){
  const hints={'given-name':'First name','family-name':'Last name',email:'Email',tel:'Phone number','address-line1':'Address 1','address-line2':'Address 2','address-level2':'City','address-level1':'State of residence','postal-code':'ZIP Code','country-name':'Country of residence'}
  const names={address1:'Address 1',addressline1:'Address 1',address2:'Address 2',city:'City',state:'State',stateprovince:'State',zipcode:'ZIP Code',postalcode:'Postal code',phonetype:'Phone Type',country:'Country',firstname:'First name',lastname:'Last name',email:'Email',phonenumber:'Phone number'}
  const basicLabel=e=>txt(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ // ADP displays an empty document card before revealing a generic desktop uploader.
+ const page=adp?tidy(document.body.innerText):''
+ const missingResume=/required\s*resume\s*[\ue000-\uf8ff\s]*none submitted/i.test(page)
+ const desktopPicker=e=>{
+   if(e.disabled||e.readOnly||e.value||e.files?.length||e.closest('[inert],[hidden],[aria-hidden=true]'))return false
+   for(let box=e.parentElement;box&&box!==document.body;box=box.parentElement){
+     const text=tidy(txt(box))
+     if(text.length>350)break
+     if(!/your desktop/i.test(text)||/cover letter|other document/i.test(text))continue
+     if(box.querySelectorAll('input[type=file]').length!==1)continue
+     if(box===document.activeElement&&!/none submitted/i.test(text))return true
+     if(!visible(box)||/none submitted/i.test(text))continue
+     const rect=box.getBoundingClientRect()
+     if(rect.right>0&&rect.left<innerWidth&&rect.bottom>0&&rect.top<innerHeight&&
+        box.contains(document.elementFromPoint((rect.left+rect.right)/2,(rect.top+rect.bottom)/2)))return true
+   }
+   return false
+ }
  const getLabel=e=>{
+   if(e===resumeInput)return 'Resume'
    let raw=tidy(basicLabel(e))
    const adjacent=nearby(e).caption
    if(!raw||placeholder(raw)||!raw.replace(star,'').trim())raw=adjacent
@@ -58,6 +77,9 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    return txt(group.querySelector('legend,.label,.file-upload__label'))||group.getAttribute('aria-label')||raw
  }
  const nodes=[...document.querySelectorAll(controls)]
+ const uploads=missingResume?nodes.filter(n=>n.type==='file'):[]
+ const resumeInput=uploads.length===1&&/upload your resume\/cv/i.test(page)&&
+   !/cover letter|additional documents/i.test(page)&&desktopPicker(uploads[0])?uploads[0]:null
  const valueText=e=>tidy(e.tagName==='INPUT'?e.value:txt(e.querySelector?.('.k-input,.k-input-value-text,[data-automation-id=selectedItem]')||e))
  const menu=e=>{
    const ids=[e.getAttribute('aria-controls'),e.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/)
@@ -121,7 +143,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
  const seen=new Set()
  for(const e of nodes){
    if(['submit','hidden','reset','image','password','search'].includes(e.type)||e.type==='button'&&!custom(e))continue
-   if(!visible(e)&&!(e.type==='file'&&e.labels?.[0]&&visible(e.labels[0])))continue
+   if(e!==resumeInput&&!visible(e)&&!(e.type==='file'&&e.labels?.[0]&&visible(e.labels[0])))continue
    let label=getLabel(e),choices=[],group=[e],manual=false
    if(custom(e)){
      if(e.closest('[role=option]')||e.querySelector?.('input:not([type=hidden]),select')&&[...e.querySelectorAll('input,select')].some(visible))continue
@@ -144,9 +166,13 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    }else if(e.type==='checkbox'){if(e.checked)continue;manual=true}
    else if(e.value)continue
    if((!custom(e)&&!['text','email','tel','url','number','textarea','date','radio','file','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
-   const required=group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
+   const required=e===resumeInput||group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
    if(!label||label.length>1000)manual=true
    entries.push({e,group,label:label.trim().slice(0,1000),type:custom(e)?'dropdown':e.type,choices,required,manual})
+ }
+ if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
+    !entries.some(f=>f.type==='file'&&f.required&&/resume/i.test(f.label))){
+   entries.push({label:'Resume',type:'resume-card',required:true,manual:true,choices:[]})
  }
  const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label).length>1}))
  if(!instructions){
@@ -183,7 +209,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    }else{
      if((e.value&&!(f.type==='select-one'&&placeholder(e.selectedOptions?.[0]?.text||'')))||getLabel(e).trim()!==f.label)continue
      if(f.type==='file'){
-       if(!f.resume||!resume||resume.name!==f.value)continue
+       if(!f.resume||!resume||resume.name!==f.value||e.files?.length||(e===resumeInput&&!desktopPicker(e)))continue
        const transfer=new DataTransfer()
        transfer.items.add(new File([Uint8Array.from(atob(resume.data),x=>x.charCodeAt(0))],resume.name,{type:'application/pdf'}))
        e.files=transfer.files

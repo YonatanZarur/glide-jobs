@@ -20,6 +20,8 @@ async function start(){
  const [app]=await chrome.tabs.query({url:'http://127.0.0.1/*'}).then(tabs=>tabs.filter(t=>t.url===base))
  if(!app)throw Error('Open '+base+' in Chrome and sign in before using Glide Autofill.')
  const request=await run(tab,inspectForm,tab.url)
+ const cardHelp='Required résumé missing. Click SELECT on the Resume card, then reopen Glide while Your Desktop is visible. You can also use SELECT FILES on ADP.'
+ if(request.fields.length===1&&request.fields[0].type==='resume-card'){message(cardHelp);return}
  if(!request.fields.length)throw Error('No empty fields found. Open the application form directly. Embedded forms and custom controls may need manual entry.')
  const prepare=(extra,path='prepare')=>run(app,async (url,body,path)=>{
    if(location.href!==url)return {error:'Open the Glide dashboard first.'}
@@ -37,6 +39,9 @@ async function start(){
  const inputs=[]
  for(const f of plan){
    const row=add(form,'section')
+   if(f.type==='resume-card'){add(row,'p',cardHelp);continue}
+   if(f.resume&&!f.value){add(row,'p','Required résumé missing. Add a PDF to your Glide profile or choose a file on the application.');continue}
+   if(f.resume)add(row,'p','Required résumé missing. Filling this field may upload the file immediately.')
    const title=add(row,'label')
    const check=add(title,'input')
    check.type='checkbox'
