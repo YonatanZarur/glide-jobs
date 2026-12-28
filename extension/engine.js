@@ -120,7 +120,12 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    await new Promise(r=>setTimeout(r,260))
    active()
    const verified=await run(tab,inspectForm,url,fields.filter(f=>done.includes(f.index)),null,{verify:true})
-   return verified.done
+   const menus=fields.filter(f=>['dropdown','lookup','select-one','select-multiple'].includes(f.type)&&verified.done.includes(f.index))
+   if(!menus.length)return verified.done
+   await new Promise(r=>setTimeout(r,360))
+   active()
+   const settled=await run(tab,inspectForm,url,menus,null,{verify:true})
+   return verified.done.filter(index=>!menus.some(f=>f.index===index)||settled.done.includes(index))
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null
@@ -163,6 +168,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      if(i.input&&!actual.document)return [{...actual,value:answerOf(i),alternatives:[]}]
      return actual.value===answerOf(i)?[actual]:[]
    })
+   for(const f of approved)f.explicit=true
    const done=await fill(approved,result)
    const retry=approved.filter(f=>!done.includes(f.index)&&!f.document)
    if(retry.length)done.push(...await fill(retry,result))

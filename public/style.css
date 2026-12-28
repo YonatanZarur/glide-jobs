@@ -166,3 +166,9 @@ ol{padding-left:20px}
 .card .foot{flex-wrap:wrap;gap:6px}
 @media(max-width:1100px){nav{gap:15px}.bar{gap:18px}}
 @media(max-width:800px){nav{overflow-x:auto;gap:16px}nav button{flex-shrink:0}}
+.targets{padding:16px 18px;background:white;border:1px solid var(--line);border-radius:16px;margin:14px 0}
+.targets .pills{margin:10px 0}
+.targets .tag{font-size:13px}
+.targets .tag.blue{background:var(--blue);color:white}
+.targets a{color:var(--blue);text-decoration:underline}
+.target-badge{align-self:flex-start;margin-top:12px}

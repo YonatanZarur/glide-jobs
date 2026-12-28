@@ -8,6 +8,7 @@ import {createPublicKey,createHash} from 'node:crypto'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
 import {createRequire} from 'node:module'
+import {inspectForm} from '../extension/form.js'
 import {identity} from '../jobs.mjs'
 const require=createRequire(import.meta.url)
 const {chromium}=require(process.env.GLIDE_PLAYWRIGHT||'playwright')
@@ -65,6 +66,23 @@ function fixture(p,route){
  popup:'<label>Preferred editor *<input name=editor required></label>',
  validation:'<div class="grecaptcha-badge"><div data-sitekey="mock">Badge</div></div><label for="degree">Degree *</label><button type=button aria-haspopup=listbox aria-expanded=false id=degree data-automation-id=selectWidget aria-controls=degrees onclick="degrees.hidden=!degrees.hidden;this.setAttribute(\'aria-expanded\',String(!degrees.hidden))">Select One</button><input type=hidden name=degree><ul id=degrees role=listbox hidden><li role=option>Master’s Degree</li><li role=option onclick="degree.innerText=this.innerText;document.querySelector(\'[name=degree]\').value=\'BS\';degrees.hidden=true;degree.setAttribute(\'aria-expanded\',\'false\')">Bachelor’s Degree</li></ul><label>City<input required name=city onblur="if(!window.rebuilt){window.rebuilt=true;setTimeout(()=>{let b=this.cloneNode();b.value=\'\';this.replaceWith(b)},75)}"></label>'
  }
+ if(p==='workday')extras[p]+=`<div data-automation-id="formField-major"><label for="study">Field of Study *</label><input type=text id=study role=combobox aria-controls=majors aria-expanded=false><input name=major type=hidden><div id=majors role=listbox hidden><div role=option>Mechanical Engineering</div><div role=option>Mechanical Engineering Technology</div></div></div>
+ <script>
+ window.picks=0
+ study.oninput=()=>{majors.hidden=false;study.setAttribute("aria-expanded","true")}
+ majors.onmousedown=ev=>{
+   const saved=document.querySelector('[name=major]')
+   majors.hidden=true
+   study.setAttribute("aria-expanded","false")
+   study.value=""
+   saved.value=ev.target.innerText==="Mechanical Engineering"?"me-21":"other"
+   const tag=document.createElement('span')
+   tag.setAttribute('data-automation-id','selectedItem')
+   tag.textContent=ev.target.textContent
+   study.parentElement.append(tag)
+   if(++window.picks===1)setTimeout(()=>{saved.value="";tag.remove()},570)
+ }
+ </script>`
  if(p==='validation')extras[p]+=`<div role="group" aria-label="* Are you legally authorized to work in the United States?"><label><input type=radio name=usa value=1>Yes</label><label><input type=radio name=usa value=0>No</label></div>
  <div role="group" aria-label="*Will you now or in the future require employer sponsorship for employment authorization in the United States?"><label><input type=radio name=sponsor value=1>Yes</label><label><input type=radio name=sponsor value=0>No</label></div>
  <div role="group" aria-label="* When can you start?"><div role="group" aria-label="Date Input"><input aria-label="Month" name=month required maxlength=2><input aria-label="Day" name=day required maxlength=2><input aria-label="Year" name=year required maxlength=4></div></div>`
@@ -110,7 +128,7 @@ try{
  await click(app,'Edit profile & autofill settings')
  const field=k=>app.locator('dialog [name="'+k+'"]')
  await field('type').selectOption('Internship')
- for(const [k,v] of Object.entries({first:'Ana',last:'Doe',q:'Engineering',city:'Boston',state:'MA',zip:'02139',availability:'2027-06-08',school:'Example University',degree:'B.S.',linkedin:'https://example.org/profile'}))await field(k).fill(v)
+ for(const [k,v] of Object.entries({first:'Ana',last:'Doe',q:'Engineering',city:'Boston',state:'MA',zip:'02139',availability:'2027-06-08',school:'Example University',degree:'B.S.',major:'Mechanical Engineering',companies:'Workday, Missing Company',linkedin:'https://example.org/profile'}))await field(k).fill(v)
  for(const section of ['Academic details','Experience and skills','Short answers','Cover letter and transcript'])await app.locator('summary').filter({hasText:section}).click()
  for(const [k,v] of Object.entries({gradDate:'2028-05-15',skills:'Python, SQL',about:'Mock student.'}))await field(k).fill(v)
  await field('sponsorship').selectOption('No')
@@ -128,6 +146,10 @@ try{
  assert.equal(profile.transcript,'transcript.pdf')
  console.log('PASS profile create/edit/reload + 3 PDFs')
  await click(app,'Suggested')
+ await app.locator('#targets').getByText('Workday · 1',{exact:true}).click()
+ await wait(async()=>await app.locator('.pick').count()===1,'target company filter')
+ await app.locator('#targets').getByText('Show all companies').click()
+ await wait(async()=>await app.locator('.pick').count()>1,'clear company filter')
  await click(app,'Select All')
  await app.getByText('14 selected',{exact:true}).waitFor()
  await app.locator('.pick').first().click()
@@ -176,7 +198,7 @@ try{
      const payload=Object.fromEntries(received.find(([name])=>name===p)[1])
      if(p==='conditional')assert.deepEqual(payload,{grad:'2028-05'})
      else{
-       if(p==='workday')assert.equal(payload.school,'uni42')
+       if(p==='workday')assert.deepEqual([payload.school,payload.major],['uni42','me-21'])
        if(p==='validation')assert.deepEqual([payload.degree,payload.month,payload.day,payload.year,payload.usa,payload.sponsor],['BS','06','08','2027','1','0'])
        if(p==='ashby'){assert.equal(payload.grad,profile.gradDate);assert.deepEqual(received.find(([name])=>name===p)[1].filter(([k])=>k==='skills').map(([,v])=>v),['Python','SQL'])}
        if(p==='lever')assert.deepEqual([payload.resume,payload.cover,payload.transcript],['resume.pdf','coverLetter.pdf','transcript.pdf'])
@@ -187,9 +209,17 @@ try{
      }
    }
    assert.ok(!received.some(([p])=>['broken','manual'].includes(p)))
+   await click(tab('external'),'Submit application')
+   await wait(async()=>/Submitted/.test(await state('manual')),'manual site receipt')
+   assert.equal(received.length,13)
+   console.log('PASS manual employer-site submission with receipt tracked separately')
    const {records}=await api('me')
    assert.ok(!records.some(r=>r.usage?.calls))
    assert.equal(records.filter(r=>r.kind==='applied').length,received.length)
+   await app.locator('nav [data-act=history]').click()
+   await app.getByRole('heading',{name:'Applied',exact:true}).waitFor()
+   assert.equal(await app.locator('.record').count(),received.length)
+   console.log('PASS Applied tab shows only confirmed applications')
    const n=received.length
    await q.reload()
    await pause(2400)
@@ -222,7 +252,7 @@ try{
  const pages=browser.pages().filter(p=>new URL(p.url()).hostname.endsWith('.glide.test'))
  assert.equal(pages.length,15,JSON.stringify(pages.map(p=>p.url())))
  assert.equal(received.length,0)
- const checks={greenhouse:{state:'MA',link:profile.linkedin},lever:{resume:'resume.pdf',cover:'coverLetter.pdf',transcript:'transcript.pdf'},workday:{school:'uni42'},ashby:{skills:['Python','SQL'],enrolled:'on',grad:profile.gradDate},smartrecruiters:{auth:'yes',about:'Mock student.'},manual:{},redirect:{},popup:{editor:'Editor A'},login:{},conditional:{grad:'2028-05'},embed:{},unknown:{editor:'Editor A',college:'Example University',eligible:'Yes'},validation:{city:'Cambridge',degree:'BS',month:'06',day:'08',year:'2027',usa:'1',sponsor:'0'}}
+ const checks={greenhouse:{state:'MA',link:profile.linkedin},lever:{resume:'resume.pdf',cover:'coverLetter.pdf',transcript:'transcript.pdf'},workday:{school:'uni42',major:'me-21'},ashby:{skills:['Python','SQL'],enrolled:'on',grad:profile.gradDate},smartrecruiters:{auth:'yes',about:'Mock student.'},manual:{},redirect:{},popup:{editor:'Editor A'},login:{},conditional:{grad:'2028-05'},embed:{},unknown:{editor:'Editor A',college:'Example University',eligible:'Yes'},validation:{city:'Cambridge',degree:'BS',month:'06',day:'08',year:'2027',usa:'1',sponsor:'0'}}
  let count=0
  for(const [p,extra] of Object.entries(checks)){
    const page=p==='manual'?tab('external'):p==='popup'?pages.find(t=>t.url().includes('popup.glide.test/apply')):tab(p)
@@ -234,6 +264,7 @@ try{
      count++
    }
  }
+ assert.equal(await tab('workday').evaluate(()=>window.picks),2)
  console.log('PASS '+count+' registered values on 13 mock forms, restored queue and no duplicate tabs')
  const me=await api('me')
  assert.equal(me.answers.find(a=>a.label==='Preferred editor')?.value,'Editor A')
@@ -257,6 +288,17 @@ try{
  }
  assert.deepEqual(errors,[])
  console.log('PASS 2 approved mock posts, none before approval. AI calls 0.')
+ const reject=await browser.newPage()
+ await reject.goto('https://workday.glide.test/test')
+ await reject.setContent(`<div data-automation-id="formField-school"><label for="univ">University *</label><input id="univ" role=combobox aria-controls=choices aria-expanded=false required><input type=hidden name=school><ul role=listbox hidden id=choices><li role=option>Example University</li></ul></div>
+ <script>window.tries=0;univ.oninput=()=>{choices.hidden=!univ.value;univ.setAttribute('aria-expanded',String(!choices.hidden))};choices.onclick=()=>{window.tries++;choices.hidden=true;univ.setAttribute('aria-expanded','false')}</script>`)
+ const inspect=async (items=null,mode={})=>reject.evaluate('('+inspectForm.toString()+')(location.href,'+JSON.stringify(items)+',null,'+JSON.stringify(mode)+')')
+ const field={...(await inspect()).fields[0],index:0,value:'Example University'}
+ for(let i=0;i<5;i++)assert.deepEqual((await inspect([field])).done,[])
+ assert.equal(await reject.evaluate(()=>window.tries),2)
+ assert.equal(await reject.locator('#univ').inputValue(),'')
+ assert.equal(await reject.locator('[name=school]').inputValue(),'')
+ console.log('PASS rejected dropdown stopped after two attempts across five scans, no phantom selection')
  }
  }
 } } catch(e){

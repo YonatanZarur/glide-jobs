@@ -4,7 +4,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {Vault,fail} from './vault.mjs'
-import {jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
+import {employer,jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
 import {settings,optionsFor,classify,accumulate} from './match.mjs'
 import {clean,resolve,specific} from './answers.mjs'
 
@@ -145,8 +145,17 @@ async function api(req,res,action){
     return state?current(state):{}
   }
   if(action==='search'){
-    const list=str(b.q)?search({sort:'Newest',days:'7',...b},state||{}):[]
-    return {items:list.slice(0,Math.min(20000,Number(b.limit)||12)).map(summary),total:list.length,refreshing,lastUpdate}
+    const matches=str(b.q)?search({sort:'Newest',days:'7',...b,target:''},state||{}):[]
+    const targets=(state?.profile.companies||[]).map(name=>({name,key:employer(name),count:0}))
+    const lookup=new Map(targets.map(t=>[t.key,t]))
+    const list=[]
+    for(const j of matches){
+      const t=lookup.get(employer(j.company))
+      if(t)t.count++
+      if(!b.target||t&&(b.target==='*'||t.key===b.target))list.push(j)
+    }
+    const items=list.slice(0,Math.min(20000,Number(b.limit)||12)).map(j=>({...summary(j),target:lookup.has(employer(j.company))}))
+    return {items,targets,total:list.length,refreshing,lastUpdate}
   }
   if(action==='detail')return jobs.get(b.id)||fail('Listing no longer available.',404)
   if(!state)fail('Sign in to Glide and try again.',401)

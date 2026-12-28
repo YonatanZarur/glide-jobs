@@ -28,6 +28,7 @@ export function observeApplication(channel){
  observe.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','style','class']})
  function click(e){
    const b=e.target.closest('button,a,[role=button],input[type=submit]')
+   if(e.isTrusted&&b&&/^submit (?:my )?application$/i.test((b.innerText||b.value||'').trim())&&!b.disabled)emit('submittedOnSite')
    if(e.isTrusted&&b&&/^apply( now| manually| for this (job|position))?$/i.test((b.innerText||b.value||'').trim()))emit('apply',b.href?new URL(b.href).origin:null)
  }
  let edits

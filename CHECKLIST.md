@@ -5,3 +5,4 @@
 - [x] Isolated Chromium workflow and platform fixtures
 - [x] 23 regressions, 51 mock values and two approved mock posts. Live checks read-only. Workday and Ashby lacked visible forms, SmartRecruiters required verification.
 - [x] 1.5.0 automatic Apply, step navigation, batch approval and receipt checks. 24 regression tests and 59 mock values passed. 12 automatic receipts, one changed destination held, one verification challenge paused. Live employer pages inspected only.
+- [x] 1.6.0 refreshed sources, company and location ranking, Applied tab and dropdown commit checks. 25 regression tests, 60 mock values and 13 confirmed mock receipts. AMD feed timed out.

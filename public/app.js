@@ -71,7 +71,7 @@ function show(title,body,submit='',callback=null,extra='',wide=false){
  modal.scrollTop=0
 }
 function header(){
- $('#bar').innerHTML=`${button('<img alt="" src="/mark.svg">Glide','find','brand')}<nav>${[['find','search','Find jobs'],['suggested','bag','Suggested'],['apply','link','Apply by link'],['jobs','bag','My jobs']].map(([k,i,t])=>button(icon(i)+t,k,page===k?'active':'')).join('')}</nav>
+ $('#bar').innerHTML=`${button('<img alt="" src="/mark.svg">Glide','find','brand')}<nav>${[['find','search','Find jobs'],['suggested','bag','Suggested'],['apply','link','Apply by link'],['jobs','bag','My jobs'],['history','check','Applied']].map(([k,i,t])=>button(icon(i)+t,k,(page==='jobs'&&tab==='applied'?'history':page)===k?'active':'')).join('')}</nav>
  <div class="tools">${ib('bell','alerts','Notifications','',user.notices?.some(n=>n.time>user.seen)?'dot':'')}<span class="divider"></span>
  ${authenticated()?button(icon('user')+' My profile '+icon('down',15),'account',''):button('Continue with Google','google','primary')+button('Sign in','login','')}</div>`
 }
@@ -138,15 +138,15 @@ function launchBatch(auto=false){
 }
 function discover(){
  const suggested=page==='suggested'
- main.innerHTML=`<section class="hero"><h1>${suggested?'Suggested for you':'Find your next role'}</h1><p>${suggested?'Search by title, then select roles to fill together.':'Discover internships and full-time jobs across every field.'}</p>
+ main.innerHTML=`<section class="hero"><h1>${suggested?'Suggested for you':'Find your next role'}</h1><p>${suggested?'Your target companies come first in Best match. We also weigh your major, location, application history and posting date.':'Discover internships and full-time jobs across every field.'}</p>
  <form class="search" id="search">
  <label>${icon('search',22)}<input type="search" name="q" placeholder="Job title, keyword, or company" aria-label="Job title, keyword, or company" value="${esc(filters.q)}"></label>
  <label>${icon('pin',21)}<input type="search" name="location" placeholder="Location" aria-label="Location" value="${esc(filters.location)}"></label>
  <label>${icon('bag',21)}<select aria-label="Job type" name="type">${options(types,filters.type)}</select>${icon('down',17)}</label>
  <button class="primary">${icon('search',19)} Search jobs</button></form></section>
  <section class="between heading" hidden><div class="row"><h2 id="resultsTitle"></h2><span class="count" id="count">…</span></div>
- <div class="row mobile"><label class="sort"><select aria-label="Date posted" id="days">${options([['1','Past 24 hours'],['7','Past week'],['14','Past 2 weeks'],['30','Past month'],['0','Any time']],filters.days||'7')}</select>${icon('down',15)}</label>${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Newest','Best match','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
- <div id="chips"></div><div class="between" id="batch" hidden></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
+ <div class="row mobile"><label class="sort"><select aria-label="Date posted" id="days">${options([['1','Past 24 hours'],['7','Past week'],['14','Past 2 weeks'],['30','Past month'],['0','Any time']],filters.days||(suggested?'0':'7'))}</select>${icon('down',15)}</label>${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Newest','Best match','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
+ <div id="targets"></div><div id="chips"></div><div class="between" id="batch" hidden></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
  $('#search').onsubmit=e=>{e.preventDefault();Object.assign(filters,data(e.target));limit=12;results()}
  let typing
  $('#search input[name=q]').oninput=e=>{
@@ -172,7 +172,7 @@ function card(j){
  return `<article class="card" data-id="${esc(j.id)}"><div class="between"><div class="row company">${logo(j)}${esc(j.company)}</div>${bookmark(j)}</div>
  <h3>${button(esc(j.title.replace(/\s*\((?:Summer |Spring |Fall |Winter )?20\d\d(?: Start)?\)$/i,'')),'detail','',j.id)}</h3>
  <div class="line">${icon('pin',16)}<span title="${esc(j.location)}">${esc(j.location)}</span></div>
- ${tags(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${authenticated()?'<button class="pick" type="button" data-act="pick" aria-pressed="'+selectedJobs.has(j.id)+'" data-v="'+esc(j.id)+'">'+(selectedJobs.has(j.id)?'✓ Selected':'Select')+'</button>':''}${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
+ ${j.target?'<span class="tag blue target-badge">Top company</span>':''}${tags(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${authenticated()?'<button class="pick" type="button" data-act="pick" aria-pressed="'+selectedJobs.has(j.id)+'" data-v="'+esc(j.id)+'">'+(selectedJobs.has(j.id)?'✓ Selected':'Select')+'</button>':''}${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
 }
 const blank=(i,t,p,cta='')=>`<div class="blank">${icon(i,32)}<h3>${esc(t)}</h3><p>${esc(p)}</p>${cta}</div>`
 async function results(){
@@ -180,13 +180,21 @@ async function results(){
  try{
  const empty=!filters.q?.trim()
  $('.heading').hidden=empty
- if(empty){clearTimeout(refreshTimer);list=[];batchBar();for(const id of ['#chips','#results','#more'])$(id).replaceChildren();return}
- const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort'&&k!=='days')
+ if(empty){clearTimeout(refreshTimer);list=[];batchBar();for(const id of ['#targets','#chips','#results','#more'])$(id).replaceChildren();return}
+ const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort'&&k!=='days'&&k!=='target')
  $('#resultsTitle').textContent=active.length?'Search results':authenticated()?'Recommended jobs':'Explore jobs'
  $('#chips').innerHTML=active.length?`<div class="pills">${active.map(([k,v])=>button(esc((k==='min'?'$':k==='year'?'Class of ':'')+v)+icon('close',14),'chip','tag blue',k)).join('')}${button('Clear all','clear','link')}</div>`:''
- const res=await api('search',{sort:'Newest',days:'7',...filters,limit})
+ const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',...filters,limit})
  if(n!==serial||!['find','suggested'].includes(page))return
  list=res.items
+ const targets=res.targets||[]
+ const count=targets.reduce((n,t)=>n+t.count,0)
+ const chip=(name,value,n)=>button(esc(name)+' · '+n,'target','tag '+(filters.target===value?'blue':''),value)
+ $('#targets').innerHTML=page==='suggested'&&targets.length?`<section class="targets"><div class="between"><strong>My top companies</strong>${button('Show all companies','target','link')}</div>
+ <div class="pills">${chip('All targets','*',count)}${targets.map(t=>chip(t.name,t.key,t.count)).join('')}</div>
+ <div class="small">Counts reflect your search and filters. Zero means Glide found no match in its feeds.
+ ${targets.some(t=>t.key==='amd'&&!t.count)?'<a href="https://careers.amd.com/students/jobs" target="_blank" rel="noopener noreferrer">Check AMD student openings ↗</a>':''}</div></section>`:''
+
  if(authenticated())batchBar()
  $('#count').textContent=res.total.toLocaleString('en-US')
  $('#results').innerHTML=list.map(card).join('')||(res.refreshing?blank('search','Finding openings…','Checking employer job boards.'):!res.lastUpdate?blank('search','Could not reach job boards','Check your connection and try again.',button('Retry','find')):blank('search','No matching jobs','Try a longer date range or fewer filters.',button('Reset filters','clear')))
@@ -373,12 +381,13 @@ function usageLine(u={}){
 function recordCard(r){
  const applied=r.kind==='applied'
  return `<div class="between record"><div><div class="tag ${applied?'green':'blue'}">${esc(labels[r.kind])}</div><h3>${esc(r.title)}</h3>
- <div class="small">${esc(r.company)}${r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div>${r.kind==='saved'?'':'<small>'+usageLine(r.usage)+'</small>'}</div>
+ <div class="small">${esc(r.company)}${applied&&r.updated?' · Marked applied '+new Date(r.updated).toLocaleDateString():''}${!applied&&r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div>${r.kind==='saved'?'':'<small>'+usageLine(r.usage)+'</small>'}</div>
  <div class="row">${applied?`<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Posting ${icon('go',15)}</a>`:button('Review','review','outline',r.id)+button('Mark applied','applied','subtle',r.id)}${ib('trash','remove','Remove job',r.id)}</div></div>`
 }
 function myJobs(){
  const rows=(user.records||[]).filter(r=>!tab||tab===r.kind)
- main.innerHTML=`<section class="focus"><div class="between"><h1>My jobs</h1>${button(icon('link')+' Apply by link','apply','primary')}</div>
+ if(tab==='applied')rows.sort((a,b)=>b.updated-a.updated)
+ main.innerHTML=`<section class="focus"><div class="between"><h1>${tab==='applied'?'Applied':'My jobs'}</h1>${button(icon('link')+' Apply by link','apply','primary')}</div>
  <div class="switch">${Object.entries({'':'All jobs',...labels}).map(([k,v])=>button(v,'tab',tab===k?'active':'',k)).join('')}</div>
  <div class="stack">${rows.map(recordCard).join('')||blank('bag','No jobs here yet','Save a role or start an application to track it here.',button('Find jobs','find','primary'))}</div></section>`
 }
@@ -395,13 +404,14 @@ async function action(k,v){
  case 'suggested':return requireUser(()=>{
    filters.q=filters.q||profile().q||''
    filters.sort='Best match'
+   limit=12
    if(!filters.type&&profile().type!=='Both')filters.type=profile().type||''
    navigate('suggested')
  })
  case 'pick':return pick(v)
  case 'pickall':{
    const key=serial
-   const res=await api('search',{sort:'Newest',days:'7',...filters,limit:20000})
+   const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',...filters,limit:20000})
    if(key!==serial)return toast('Search changed. Select again.')
    for(const j of res.items)if(record(j.id)?.kind!=='applied')selectedJobs.set(j.id,{id:j.id})
    if(res.items.length<res.total)toast('Selected the first '+res.items.length+' results. Narrow your search for more.')
@@ -410,9 +420,12 @@ async function action(k,v){
  case 'unpick':selectedJobs.clear();return updateSelection()
  case 'batch':return requireUser(()=>launchBatch())
  case 'autoapply':return requireUser(()=>launchBatch(true))
- case 'find':case 'apply':return navigate(k)
+ case 'target':filters.target=filters.target===v?'':v;limit=12;return results()
+ case 'find':delete filters.target;return navigate(k)
+ case 'apply':return navigate(k)
+ case 'history':return requireUser(async()=>{user=await api('me');tab='applied';navigate('jobs')})
  case 'jobs':return requireUser(()=>{tab='';navigate('jobs')})
- case 'tab':tab=v;return myJobs()
+ case 'tab':tab=v;header();return myJobs()
  case 'close':return modal.close()
  case 'google':return google(modal.open?afterLogin:undefined)
  case 'login':return auth()
@@ -432,7 +445,7 @@ async function action(k,v){
  case 'start':return requireUser(()=>lookup(detail.url))
  case 'save':return requireUser(()=>save(v))
  case 'review':return lookup(record(v).url)
- case 'applied':return show('Mark as applied?',`<p>Confirm you submitted <b>${esc(record(v).title)}</b> on the employer’s site. Glide will block another fill for this posting.</p>`,'Yes, I submitted',async()=>{user=await api('job',{url:record(v).url,kind:'applied'});selectedJobs.delete(v);navigate(page)})
+ case 'applied':return show('Mark as applied?',`<p>Confirm you submitted <b>${esc(record(v).title)}</b> on the employer’s site. Glide will block another fill for this posting.</p>`,'Yes, I submitted',async()=>{user=await api('job',{url:record(v).url,kind:'applied'});selectedJobs.delete(v);rememberSelection();tab='applied';navigate('jobs')})
  case 'remove':return show('Remove this job?',`<p>This also removes job-specific answers${record(v).kind==='applied'?' and the duplicate protection for this position':''}.</p>`,'Remove job',async()=>{user=await api('remove',{id:v});navigate(page)})
  case 'alerts':return alerts()
  case 'seen':user=await api('seen');header();return modal.close()
@@ -457,6 +470,7 @@ async function sync(){
  let changed=false
  for(const [id] of selectedJobs)if(record(id)?.kind==='applied'){selectedJobs.delete(id);changed=true}
  if(changed)updateSelection()
+ if(!modal.open&&['find','suggested'].includes(page)&&user.records?.some(r=>r.kind==='applied'&&!previous.records?.some(p=>p.id===r.id&&p.kind==='applied')))await results()
  if(user.notices?.some(n=>n.time>user.seen&&!previous.notices?.some(m=>m.id===n.id&&m.text===n.text)))toast('New notification · Check the bell for details')
  if(!modal.open&&page==='jobs')myJobs()
 }

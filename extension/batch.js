@@ -193,6 +193,13 @@ async function launch(item,app,email,attach,restore=false){
    save(key,state)
  }
  function changed(event,destination){
+   if(event==='submittedOnSite'&&!halt()){
+     revoke(job.id)
+     localStorage.setItem(lock,'pending')
+     invalidate()
+     attempted()
+     return
+   }
    if(event==='apply'){applyOrigin=destination;applyUntil=Date.now()+20000;return}
    if(event==='navigation'){epoch++;invalidate();changes=0;form.replaceChildren();settling='';lastStep=''}
    if(saving&&event==='changed')return
