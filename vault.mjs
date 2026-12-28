@@ -1,4 +1,4 @@
-import {randomBytes,createHash,createCipheriv,createDecipheriv,scrypt} from 'node:crypto'
+import {randomBytes,createHmac,createHash,createCipheriv,createDecipheriv,scrypt} from 'node:crypto'
 import {promisify} from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,6 +34,27 @@ export class Vault {
     this.attempts.delete(id)
     const token=random()
     this.sessions.set(token,{...session,expires:Date.now()+8*3600000})
+    return token
+  }
+  async google({email,uid},password){
+    const id=createHash('sha256').update(email).digest('hex')
+    const master=path.join(this.dir,'google.key')
+    if(!fs.existsSync(master))fs.writeFileSync(master,randomBytes(32),{mode:0o600,flag:'wx'})
+    const key=createHmac('sha256',fs.readFileSync(master)).update(uid).digest()
+    const session={key,id,salt:random(),expires:Date.now()+8*3600000}
+    if(!fs.existsSync(this.file(id))){
+      this.save(session,{email,profile:{},answers:[],records:[],seen:Date.now()})
+    }else{
+      try{this.read(session)}catch{
+        if(!password)return null
+        const temp=await this.open(email,password,false)
+        const state=this.read(this.session(temp))
+        this.save(session,state)
+        for(const [t,user] of this.sessions)if(user.id===id)this.close(t)
+      }
+    }
+    const token=random()
+    this.sessions.set(token,session)
     return token
   }
   session(token){

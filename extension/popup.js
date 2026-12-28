@@ -21,13 +21,19 @@ async function start(){
  if(!app)throw Error('Open '+base+' in Chrome and sign in before using Glide Autofill.')
  const request=await run(tab,inspectForm,tab.url)
  if(!request.fields.length)throw Error('No empty fields found. Open the application form directly. Embedded forms and custom controls may need manual entry.')
- const prepare=extra=>run(app,async (url,body)=>{
+ const prepare=(extra,path='prepare')=>run(app,async (url,body,path)=>{
    if(location.href!==url)return {error:'Open the Glide dashboard first.'}
-   return await (await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json()
- },base,{...request,...extra})
- const {plan,account}=await prepare({})
+   return await (await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json()
+ },base,{...request,...extra},path)
+ const {plan,account,record,aiHost}=await prepare({})
  if(!plan.length)throw Error('No empty fields match your autofill settings. Check the form manually.')
  message('Review what will be shared with '+new URL(tab.url).hostname+'. Uncheck any field to skip it. Glide never submits.')
+ const meter=add(form,'small')
+ function report(u={}){
+   const cost=u.missing||u.unpriced?'cost unknown':'$'+(u.cost||0).toFixed(6)+' estimated'
+   meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+(aiHost?'Only “Suggest match” uses AI.':'AI off. All matching is local.')
+ }
+ report(record.usage)
  const inputs=[]
  for(const f of plan){
    const row=add(form,'section')
@@ -38,15 +44,33 @@ async function start(){
    check.disabled=!check.checked
    add(title,'strong',f.label||'Unlabeled field')
    if(!check.checked){add(row,'p','Complete this on the site.');continue}
-   if(f.value){add(row,'p',f.value);inputs.push({f,check});continue}
+   if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    const input=add(row,f.choices.length?'select':'textarea')
    if(f.choices.length){
      input.add(new Option('Choose an answer',''))
      f.choices.forEach(c=>input.add(new Option(c,c)))
    }else input.placeholder='Your answer'
    const label=add(row,'label'), local=add(label,'input')
-   local.type='checkbox';local.checked=/this (job|role|position|company)|why |sponsor|authorized|conflict|previously|worked for/i.test(f.label)
+   local.type='checkbox';local.checked=f.localOnly||!f.source
+   local.disabled=!!f.localOnly
    add(label,'span','Remember only for this job')
+   if(aiHost&&f.unrecognized){
+     add(row,'p','Optional AI sends this question and reusable question labels to '+aiHost+'. No saved values are sent.')
+     const ask=add(row,'button','Suggest match · uses AI')
+     ask.type='button'
+     ask.onclick=async()=>{
+       ask.disabled=true
+       try{
+         const {suggestion,usage}=await prepare({account,field:f},'match')
+         report(usage)
+         if(!suggestion){add(row,'p','No confident match. Enter your answer.');return}
+         add(row,'p','Possible match for “'+suggestion.label+'” — '+suggestion.value)
+         const accept=add(row,'button','Use this saved answer')
+         accept.type='button'
+         accept.onclick=()=>{input.value=suggestion.value;accept.remove()}
+       }catch(e){add(row,'p',e.message)}
+     }
+   }
    inputs.push({f,check,input,local})
  }
  const footer=add(form,'footer')

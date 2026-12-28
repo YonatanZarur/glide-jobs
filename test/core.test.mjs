@@ -123,3 +123,22 @@ test('encrypted accounts, sessions, answer reuse, alerts, duplicate lock and del
  await a('delete');await b('delete')
  assert.deepEqual(fs.readdirSync(dir),[])
 })
+
+test('Google migration requires the existing password and binds to the verified UID',async t=>{
+ const {Vault}=await import('../vault.mjs')
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'google-test-'))
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const v=new Vault(dir), person={email:'local@example.org',uid:'test-uid'}
+ const pass='local-only-test-credentials'
+ const old=await v.open(person.email,pass,true)
+ const state=v.read(v.session(old))
+ state.profile.first='Example'
+ v.save(v.session(old),state)
+ assert.equal(await v.google(person),null)
+ await v.google(person,pass)
+ assert.equal(v.session(old),undefined)
+ assert.equal(v.read(v.session(await v.google(person))).profile.first,'Example')
+ assert.equal(await v.google({...person,uid:'different'}),null)
+ const {googleUser}=await import('../firebase.mjs')
+ await assert.rejects(googleUser('invalid.token'),{status:401})
+})

@@ -71,7 +71,7 @@ function show(title,body,submit='',callback=null,extra='',wide=false){
 function header(){
  $('#bar').innerHTML=`${button('<img alt="" src="/mark.svg">Glide','find','brand')}<nav>${[['find','search','Find jobs'],['apply','link','Apply by link'],['jobs','bag','My jobs']].map(([k,i,t])=>button(icon(i)+t,k,page===k?'active':'')).join('')}</nav>
  <div class="tools">${ib('bell','alerts','Notifications','',user.notices?.some(n=>n.time>user.seen)?'dot':'')}<span class="divider"></span>
- ${authenticated()?button(icon('user')+' My profile '+icon('down',15),'account',''):button('Sign in','login','')+button('Create profile','register','primary')}</div>`
+ ${authenticated()?button(icon('user')+' My profile '+icon('down',15),'account',''):button('Continue with Google','google','primary')+button('Sign in','login','')}</div>`
 }
 function navigate(next){
  page=next;header();modal.close();window.scrollTo(0,0)
@@ -91,10 +91,17 @@ function discover(){
  <label>${icon('pin',21)}<input type="search" name="location" placeholder="Location" aria-label="Location" value="${esc(filters.location)}"></label>
  <label>${icon('bag',21)}<select aria-label="Job type" name="type">${options(types,filters.type)}</select>${icon('down',17)}</label>
  <button class="primary">${icon('search',19)} Search jobs</button></form></section>
- <section class="between heading"><div class="row"><h2 id="resultsTitle"></h2><span class="count" id="count">…</span></div>
- <div class="row">${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Best match','Newest','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
+ <section class="between heading" hidden><div class="row"><h2 id="resultsTitle"></h2><span class="count" id="count">…</span></div>
+ <div class="row mobile"><label class="sort"><select aria-label="Date posted" id="days">${options([['1','Past 24 hours'],['7','Past week'],['14','Past 2 weeks'],['30','Past month'],['0','Any time']],filters.days||'7')}</select>${icon('down',15)}</label>${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Newest','Best match','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
  <div id="chips"></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
  $('#search').onsubmit=e=>{e.preventDefault();Object.assign(filters,data(e.target));limit=12;results()}
+ let typing
+ $('#search input[name=q]').oninput=e=>{
+   clearTimeout(typing);++serial
+   if(!e.target.value.trim())return $('#search').requestSubmit()
+   typing=setTimeout(()=>{if(e.target.isConnected)$('#search').requestSubmit()},300)
+ }
+ $('#days').onchange=e=>{filters.days=e.target.value;limit=12;results()}
  $('#sort').onchange=e=>{filters.sort=e.target.value;limit=12;results()}
  $('#search select').onchange=()=>$('#search').requestSubmit()
  results()
@@ -118,16 +125,20 @@ const blank=(i,t,p,cta='')=>`<div class="blank">${icon(i,32)}<h3>${esc(t)}</h3><
 async function results(){
  const n=++serial
  try{
- const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort')
+ const empty=!filters.q?.trim()
+ $('.heading').hidden=empty
+ if(empty){clearTimeout(refreshTimer);list=[];for(const id of ['#chips','#results','#more'])$(id).replaceChildren();return}
+ const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort'&&k!=='days')
  $('#resultsTitle').textContent=active.length?'Search results':authenticated()?'Recommended jobs':'Explore jobs'
  $('#chips').innerHTML=active.length?`<div class="pills">${active.map(([k,v])=>button(esc((k==='min'?'$':k==='year'?'Class of ':'')+v)+icon('close',14),'chip','tag blue',k)).join('')}${button('Clear all','clear','link')}</div>`:''
- const res=await api('search',{...filters,limit})
+ const res=await api('search',{sort:'Newest',days:'7',...filters,limit})
  if(n!==serial||page!=='find')return
  list=res.items
  $('#count').textContent=res.total.toLocaleString('en-US')
- $('#results').innerHTML=list.map(card).join('')||(res.refreshing?blank('search','Finding openings…','Checking employer job boards.'):!res.lastUpdate?blank('search','Could not reach job boards','Check your connection and try again.',button('Retry','find')):blank('search','No matching jobs','Try a broader title, location, or fewer filters.',button('Reset filters','clear')))
+ $('#results').innerHTML=list.map(card).join('')||(res.refreshing?blank('search','Finding openings…','Checking employer job boards.'):!res.lastUpdate?blank('search','Could not reach job boards','Check your connection and try again.',button('Retry','find')):blank('search','No matching jobs','Try a longer date range or fewer filters.',button('Reset filters','clear')))
  $('#more').innerHTML=list.length<res.total?button('Show more jobs '+icon('down'),'more'):''
- if(res.refreshing){clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>page==='find'&&results(),3500)}
+ clearTimeout(refreshTimer)
+ refreshTimer=setTimeout(()=>page==='find'&&results(),res.refreshing?3500:60000)
  }catch(e){error(e)}
 }
 function refinements(v){
@@ -144,17 +155,39 @@ async function showJob(id){
 }
 
 
+let firebase
+async function setupGoogle(){
+ const [{initializeApp},sdk]=await Promise.all([
+   import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js'),
+   import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js')
+ ])
+ const app=initializeApp({apiKey:'AIzaSyC0WMveGy9Ec7G7brcQ1zVPU_EOOMVuFpc',authDomain:'glide-jobs.firebaseapp.com',projectId:'glide-jobs',appId:'1:12289947573:web:edb9b35550ca944f8ccbfc'})
+ const auth=sdk.initializeAuth(app,{persistence:sdk.inMemoryPersistence,popupRedirectResolver:sdk.browserPopupRedirectResolver})
+ return {sdk,auth}
+}
+async function finishLogin(result,next){
+ user=result;header()
+ if(!profile().first)editProfile(next)
+ else{navigate(page);if(next)await next()}
+}
+async function google(next){
+ const {sdk,auth}=await (firebase??=setupGoogle().catch(()=>{firebase=null;throw Error('Could not load Google sign-in. Check your connection.')}))
+ const provider=new sdk.GoogleAuthProvider()
+ provider.setCustomParameters({prompt:'select_account'})
+ const credential=await sdk.signInWithPopup(auth,provider)
+ const token=await credential.user.getIdToken()
+ await sdk.signOut(auth)
+ const result=await api('google',{token})
+ if(!result.unlock)return finishLogin(result,next)
+ show('Connect your existing profile','<p>Enter your current Glide password once to move this profile to Google sign-in. Afterward, use Google instead of your old password.</p>'+field('Glide password','password','','password','','required autocomplete="current-password"'),'Connect to Google',async b=>finishLogin(await api('google',{token,password:b.password}),next))
+}
 function auth(create=false,next){
  afterLogin=next
- show(create?'Create your private profile':'Welcome back',`<p class="small">${create?'Save jobs and reuse your answers on this device. Choose a password you’ll remember. It protects your encrypted profile and cannot be reset.':'Unlock your profile on this device.'}</p>
- ${field('Email','email','','email','you@example.com','autocomplete="username" required')}
- ${field('Password','password','','password','At least 12 characters',`required minlength="12" maxlength="512" autocomplete="${create?'new':'current'}-password"`)}
- ${button(create?'Already registered? Sign in':'Create a profile','toggle','link',create?'login':'register')}`,
- create?'Continue '+icon('arrow'):'Sign in',async b=>{
-   user=await api(create?'register':'login',b);header()
-   if(!profile().first)editProfile(next)
-   else{navigate(page);if(next)await next()}
- })
+ show('Sign in to Glide',button('Continue with Google','google','primary')+
+   '<p class="small">No separate password needed. Your résumé and answers stay on this device.</p><details><summary>Use an existing Glide password</summary><div class="stack">'+
+   field('Email','email','','email','','required autocomplete="username"')+
+   field('Password','password','','password','','required autocomplete="current-password"')+
+   '<button class="outline">Sign in with password</button></div></details>','',async b=>finishLogin(await api('login',b),next))
 }
 async function requireUser(next){
  if(!authenticated())return auth(true,next)
@@ -206,7 +239,7 @@ function account(){
  ${button('Delete account and data','delete','danger')}`)
 }
 function library(){
- show('Answer library',`<p class="small">Answers are matched by exact question wording. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
+ show('Answer library',`<p class="small">Glide matches exact questions and common wording variations without AI. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
  ${user.answers.map(a=>`<div class="record stack"><div><strong>${esc(a.label)}</strong><p>${esc(a.value)}</p><small>${a.scope?esc(record(a.scope)?.title):'All jobs'}</small></div><div class="row">${button('Edit','answer','link',a.uid)}${ib('trash','forget','Delete answer',a.uid)}</div></div>`).join('')}`,'',null,button('Add answer','answer','primary'))
 }
 function editAnswer(uid){
@@ -252,9 +285,9 @@ async function prepare(request){
  const missing=plan.filter(f=>!f.value&&!f.manual&&!f.resume)
  if(!missing.length)return ready(r,plan)
  show('A few questions for you',`<p class="small">${esc(r.company)} · ${esc(r.title)}<br>Glide won’t guess. Saved answers can be changed in your library.</p>
- ${missing.map(f=>`<div class="stack">${f.choices.length?select(f.label,'a'+f.index,[['','Choose an answer'],...f.choices]):area(f.label,'a'+f.index,'','Your answer')}<label class="small"><input type="checkbox" name="local${f.index}" ${/this (job|role|position|company)|why |sponsor|authorized|conflict|previously|worked for/i.test(f.label)?'checked':''}> Only use this answer for this job</label></div>`).join('')}`,
+ ${missing.map(f=>`<div class="stack">${f.choices.length?select(f.label,'a'+f.index,[['','Choose an answer'],...f.choices]):area(f.label,'a'+f.index,'','Your answer')}<label class="small"><input type="checkbox" name="local${f.index}" ${f.localOnly?'checked disabled':''}> Only use this answer for this job</label></div>`).join('')}`,
  'Save answers',async b=>{
- const answers=missing.map(f=>({label:f.label,value:b['a'+f.index].trim(),local:!!b['local'+f.index]})).filter(a=>a.value)
+ const answers=missing.map(f=>({label:f.label,value:b['a'+f.index].trim(),local:f.localOnly||!!b['local'+f.index]})).filter(a=>a.value)
  if(!answers.length)throw Error('Enter an answer or return to this job later.')
  await prepare({...request,answers})
  },button('Finish later','jobs','link left'))
@@ -263,16 +296,20 @@ function ready(r,plan=[]){
  header()
  show('Application review',`<div><h2>${esc(r.title)}</h2><p>${esc(r.company)}</p></div>
  ${plan.map(f=>`<div class="record"><strong>${esc(f.label)}</strong><p>${esc(f.value||'Complete on the employer site')}</p></div>`).join('')}
- <div class="tip">Open the posting in Chrome, go to the application form and click Glide Autofill. Check the answers and submit yourself. Mark the job applied once you’re done.</div>
+ <small>${usageLine(r.usage)}. Profile and library matching use no AI.</small><div class="tip">Open the posting in Chrome, go to the application form and click Glide Autofill. Check the answers and submit yourself. Mark the job applied once you’re done.</div>
  ${guide()}`,'',null,button('Mark applied','applied','outline',r.id)+`<a class="primary button" href="${esc(r.url)}" rel="noopener noreferrer" target="_blank">Open posting ${icon('go',16)}</a>`)
 }
 
 
 const labels={saved:'Saved',draft:'In progress',applied:'Applied'}
+function usageLine(u={}){
+ const cost=u.missing||u.unpriced?'cost unavailable':'$'+(u.cost||0).toFixed(6)+' estimated'
+ return 'AI · '+(u.calls||0)+' calls · '+(u.input||0)+' in / '+(u.output||0)+' out tokens · '+cost+(u.missing?' · incomplete usage':'')
+}
 function recordCard(r){
  const applied=r.kind==='applied'
  return `<div class="between record"><div><div class="tag ${applied?'green':'blue'}">${esc(labels[r.kind])}</div><h3>${esc(r.title)}</h3>
- <div class="small">${esc(r.company)}${r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div></div>
+ <div class="small">${esc(r.company)}${r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div>${r.kind==='saved'?'':'<small>'+usageLine(r.usage)+'</small>'}</div>
  <div class="row">${applied?`<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Posting ${icon('go',15)}</a>`:button('Review','review','outline',r.id)+button('Mark applied','applied','subtle',r.id)}${ib('trash','remove','Remove job',r.id)}</div></div>`
 }
 function myJobs(){
@@ -295,7 +332,8 @@ async function action(k,v){
  case 'jobs':return requireUser(()=>{tab='';navigate('jobs')})
  case 'tab':tab=v;return myJobs()
  case 'close':return modal.close()
- case 'register':case 'login':return auth(k==='register')
+ case 'google':return google(modal.open?afterLogin:undefined)
+ case 'login':return auth()
  case 'toggle':return auth(v==='register',afterLogin)
  case 'edit':return editProfile()
  case 'account':return account()

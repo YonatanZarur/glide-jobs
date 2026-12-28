@@ -156,3 +156,5 @@ ol{padding-left:20px}
  .hero h1{max-width:170px;line-height:1.04}
  .hero{background-image:linear-gradient(93deg,#e5f1ff 1%,#e5f1ffb0 27%,transparent 55%),url('/sky.svg');background-size:100% 175px,auto 175px;background-position:center top,72% top}
 }
+[hidden]{display:none!important}.heading{flex-wrap:wrap}
+@media(max-width:650px){.tools [data-act=google]{display:none}.tools [data-act=login]{background:var(--blue);color:white;padding:8px 15px;border-radius:10px}.heading>.row:last-child{justify-content:flex-start;gap:5px}.sort{padding:0 8px}.sort select{width:112px}}

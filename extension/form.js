@@ -5,7 +5,14 @@ function inspectForm(expectedURL, instructions=null, resume=null){
  const entries=[]
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
  const visible=e=>!e.disabled&&!e.readOnly&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
- const getLabel=e=>txt(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ const basicLabel=e=>txt(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ const getLabel=e=>{
+   const raw=basicLabel(e)
+   if(e.type!=='file'||!/^((attach|upload)( file)?)?$/i.test(raw))return raw
+   const group=e.closest('fieldset,[role=group],.file-upload,.file-upload-wrapper')
+   if(!group||group.querySelectorAll('input[type=file]').length!==1)return raw
+   return txt(group.querySelector('legend,.label,.file-upload__label'))||group.getAttribute('aria-label')||raw
+ }
  const nodes=[...document.querySelectorAll('input,select,textarea')]
  const seen=new Set()
  for(const e of nodes){
@@ -38,7 +45,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    const entry=entries[f.index],current=fields[f.index]
    if(!entry||current.manual||!f.value||current.label!==f.label||current.type!==f.type||current.required!==f.required||JSON.stringify(current.choices)!==JSON.stringify(f.choices))continue
    let {e,group}=entry
-   if(!e.isConnected||location.href!==expectedURL||e.disabled||e.readOnly)continue
+   if(e.type!==f.type||!e.isConnected||location.href!==expectedURL||e.disabled||e.readOnly)continue
    if(f.type==='radio'){
      if(group.some(n=>n.checked))continue
      e=group[f.choices.indexOf(f.value)]

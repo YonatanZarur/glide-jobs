@@ -44,7 +44,7 @@ async function get(url){
 }
 export async function questions(url){
   let u=jobURL(url), id=identity(url)
-  let slug=jobs.get(id)?.slug
+  let slug=jobs.get(id)?.feed?null:jobs.get(id)?.slug
   if(!slug&&u.hostname.endsWith('.greenhouse.io'))slug=u.pathname.split('/')[1]
   if(!id.startsWith('gh:')||!slug||!/^[-\w]+$/.test(slug))return null
   const res=await get(ghAPI+slug+'/jobs/'+id.slice(3)+'?questions=true')
@@ -85,19 +85,36 @@ export function loadCache(){
   }catch{console.warn('Refreshing unreadable job cache')}
 }
 export async function refresh(){
-  if(refreshing||Date.now()-lastUpdate<30*60000)return
+  if(refreshing||Date.now()-lastUpdate<15*60000)return
   refreshing=true
-  let remaining=sources.slice(), count=0
+  let remaining=[{repo:'Summer2027-Internships',intern:true},{repo:'New-Grad-Positions'},...sources], count=0
   async function next(){
     while(remaining.length){
       const s=remaining.shift()
       try{
+        if(s.repo){
+          const rows=await get('https://raw.githubusercontent.com/SimplifyJobs/'+s.repo+'/dev/.github/scripts/listings.json')
+          const batch=[]
+          for(const row of rows){
+            if(!row.active||row.is_visible===false||!row.date_posted||!row.company_name||!row.title)continue
+            try{
+              const slug=key(row.company_name)||'employer'
+              const item=normalize({title:row.title,company_name:row.company_name,jobUrl:row.url,location:row.locations?.join(' · '),publishedAt:new Date(row.date_posted*1000).toISOString(),employmentType:s.intern?'Intern':'FullTime'},{slug,sector:row.category})
+              batch.push({...item,feed:s.repo,graduate:!s.intern,level:s.intern?'Student':'Entry level',description:'Listed by Simplify. Open the employer posting for responsibilities, eligibility and compensation.'})
+            }catch{continue}
+          }
+          if(!batch.length)throw Error('No valid listings')
+          for(const [id,j] of jobs)if(j.feed===s.repo)jobs.delete(id)
+          for(const item of batch)if(!jobs.has(item.id))jobs.set(item.id,item)
+          count++
+          continue
+        }
         const json=await get(s.ash?'https://api.ashbyhq.com/posting-api/job-board/'+s.slug+'?includeCompensation=true':ghAPI+s.slug+'/jobs?content=true')
         const listings=json.jobs.filter(j=>j.isListed!==false&&j.title).map(j=>normalize(j,s))
-        for(const [id,j] of jobs)if(j.slug===s.slug)jobs.delete(id)
+        for(const [id,j] of jobs)if(!j.feed&&j.slug===s.slug)jobs.delete(id)
         for(const j of listings)jobs.set(j.id,j)
         count++
-      }catch(e){console.warn(s.slug,e.message)}
+      }catch(e){console.warn(s.repo||s.slug,e.message)}
     }
   }
   try{
@@ -145,6 +162,7 @@ export function search(f={},state={}){
   const applied=new Set(records.filter(r=>r.kind==='applied').map(r=>r.id))
   const candidates=[]
   for(const j of jobs.values()){
+    if(f.days&&!(Date.parse(j.posted)>=Date.now()-86400000*Number(f.days)))continue
     if(applied.has(j.id)||j.deadline&&j.deadline<new Date().toISOString().slice(0,10))continue
     if(!matches(f.q,j)||f.location&&!j.location.toLowerCase().includes(f.location.trim().toLowerCase()))continue
     if(f.type&&f.type!=='Both'&&f.type!==j.type||f.mode&&f.mode!==j.mode||f.level&&f.level!==j.level||f.min&&j.max<Number(f.min)||f.year&&!j.years.includes(f.year)||f.sponsor&&j.sponsor!==f.sponsor)continue

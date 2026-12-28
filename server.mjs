@@ -1,9 +1,11 @@
+import {googleUser} from './firebase.mjs'
 import http from 'node:http'
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {Vault,fail} from './vault.mjs'
 import {jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
-import {clean,resolve} from './answers.mjs'
+import {settings,optionsFor,classify,accumulate} from './match.mjs'
+import {clean,resolve,specific} from './answers.mjs'
 
 const port=Number(process.env.PORT||4317)
 const host='127.0.0.1:'+port
@@ -25,7 +27,7 @@ function current(state){
     const days=Math.ceil((Date.parse(r.deadline+'T23:59:59')-now)/86400000)
     if(days>=0&&days<=7)notices.push({id:r.id,title:r.title,text:'Apply by '+r.deadline,time:Date.parse(r.deadline+'T23:59:59')-7*86400000})
   }
-  if(profile.type){
+  if(profile.type&&profile.q?.trim()){
     const matches=search({...profile,year:''},state).filter(j=>Date.parse(j.posted)>Math.max(seen,now-7*86400000)&&!records.some(r=>r.id===j.id))
     if(matches.length)notices.push({title:'New matches',text:matches.length+' new roles match your preferences',time:now})
   }
@@ -47,8 +49,9 @@ function saveAnswers(state,items,scope=''){
   for(const a of items){
     const label=str(a.label,1000),value=str(a.value,12000)
     if(!label||!value)fail('Enter both a question and an answer.')
-    const idScope=a.local?scope:''
-    const old=state.answers.find(x=>x.uid===a.uid||clean(x.label)===clean(label)&&x.scope===idScope)
+    const idScope=a.local||specific(label)?scope:''
+    if(!scope&&specific(label)&&!state.answers.some(x=>x.uid===a.uid&&x.scope))fail('Save employer-specific answers from the job review screen.')
+    const old=state.answers.find(x=>a.uid?x.uid===a.uid:clean(x.label)===clean(label)&&x.scope===idScope)
     const item={label,value,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
     if(old)Object.assign(old,item)
     else state.answers.push(item)
@@ -58,7 +61,7 @@ function remember(state,b,kind){
   const url=link(b.url),id=identity(url),j=jobs.get(id)
   let r=state.records.find(r=>r.id===id)
   if(r?.kind==='applied')fail('Already marked as applied. Autofill is locked for this job.',409)
-  if(r&&kind==="draft"){
+  if(r&&kind==="draft"&&!b.fields){
     if(str(b.title)&&!j)r.title=str(b.title)
     if(str(b.company)&&!j)r.company=str(b.company)
     r.url=url
@@ -93,14 +96,14 @@ function handle(state,action,b){
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
       const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
-      const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id)).filter(Boolean)
+      const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers){
         const allowed=select().filter(f=>!f.manual&&!f.resume&&!f.value)
-        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)))).map(a=>({...a,uid:undefined})),r.id)
+        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
       }
       const plan=select()
       r.missing=plan.filter(f=>!f.value).map(f=>f.label||'Unlabeled field')
-      return {account:state.email,plan,record:r,resume:b.fill&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
+      return {aiHost:settings()?new URL(settings().url).hostname:null,account:state.email,plan,record:r,resume:b.fill&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
     }
     default:fail('Unknown action.',404)
   }
@@ -113,7 +116,12 @@ async function api(req,res,action){
   try{b=JSON.parse(Buffer.concat(buf))}catch{fail('Invalid request')}
   let token=req.headers.cookie?.match(/(?:^|; )glide=([a-f0-9]+)/)?.[1]
   const cookie=t=>res.setHeader('Set-Cookie','glide='+t+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+(t?28800:0))
-  if(action==='login'||action==='register'){
+  if(action==='google'){
+    const next=await vault.google(await googleUser(b.token),b.password)
+    if(!next)return {unlock:true}
+    vault.close(token);token=next;cookie(token);action='me'
+  }
+  if(action==='login'||action==='register'&&process.env.GLIDE_OFFLINE==='1'){
     const next=await vault.open(b.email,b.password,action==='register')
     vault.close(token);token=next;cookie(token);action='me'
   }
@@ -123,12 +131,29 @@ async function api(req,res,action){
   if(b.expectedUser!==undefined&&b.expectedUser!==state?.email)fail('Account changed. Refresh this page.',409)
   if(action==='me')return state?current(state):{}
   if(action==='search'){
-    const list=search(b,state||{})
+    const list=str(b.q)?search({sort:'Newest',days:'7',...b},state||{}):[]
     return {items:list.slice(0,Math.min(20000,Number(b.limit)||12)).map(summary),total:list.length,refreshing,lastUpdate}
   }
   if(action==='detail')return jobs.get(b.id)||fail('Listing no longer available.',404)
   if(!state)fail('Sign in to Glide and try again.',401)
   if(action==='delete'){vault.delete(session);cookie('');return {}}
+  if(action==='match'){
+    const id=identity(link(b.url))
+    const r=state.records.find(r=>r.id===id)
+    if(!r||r.kind!=='draft'||state.email!==b.account)fail('Reopen this application.',409)
+    const config=settings()
+    const field=b.field
+    if(!config||!field?.required||!r.missing?.includes(field.label)||!resolve(field,state.profile,state.answers,id,r.company)?.unrecognized)return {suggestion:null,usage:r.usage}
+    const options=optionsFor(field,state,id)
+    const result=await classify(field.label,options,config)
+    if(!result)return {suggestion:null,usage:r.usage}
+    if(vault.session(token)!==session)fail('Sign in again.',401)
+    const fresh=vault.read(session),record=fresh.records.find(x=>x.id===id)
+    if(!record)fail('Application removed.',409)
+    const usage=accumulate(record,result.usage)
+    vault.save(session,fresh)
+    return {usage,suggestion:record.kind==='draft'?result.suggestion:null}
+  }
   if(action==='lookup'){
     const url=link(b.url),id=identity(url),j=jobs.get(id),record=state.records.find(r=>r.id===id)
     if(record?.kind==='applied')fail('You already applied for this position.',409)
@@ -142,7 +167,7 @@ async function api(req,res,action){
 
 const files={'/':['index.html','text/html'],'/style.css':['style.css','text/css'],'/app.js':['app.js','text/javascript'],'/sky.svg':['sky.svg','image/svg+xml'],'/mark.svg':['mark.svg','image/svg+xml']}
 const server=http.createServer(async(req,res)=>{
-  res.setHeader('Content-Security-Policy',"default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; connect-src 'self' https://*.googleapis.com https://glide-jobs.firebaseapp.com; frame-src https://glide-jobs.firebaseapp.com https://accounts.google.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Referrer-Policy','no-referrer')
   res.setHeader('Cache-Control','no-store')
