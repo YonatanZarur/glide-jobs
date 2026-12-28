@@ -34,7 +34,7 @@ mappings.authorized.push('are you legally authorized to work in the us','are you
 mappings.year.push('what year do you expect to graduate','what year will you graduate')
 mappings.resume.push('attach resume','upload cv','cv/resume','resume or cv')
 export const clean=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()
- .replace(/^[*\s]+|[?:*\s]+$/g,'').replace(/\s*\((required|optional)\)$/,'').trim()
+ .replace(/[✱✳＊]/g,'*').replace(/^[*\s]+|[?:*\s]+$/g,'').replace(/\s*(?:\((required|optional|mm\/yyyy|mm\/dd\/yyyy|yyyy-mm-dd)\)|\[(required|optional)\])$/,'').replace(/[?:*\s]+$/g,'').trim()
 Object.assign(mappings,{
  address:['address 1','address line 1','street address','street address 1','address line one','home street address'],
  address2:['address 2','street address 2','address line 2','apartment suite unit'],
@@ -65,9 +65,28 @@ for(const {key,label,aliases} of extraFields){
 mappings.website.push('website','personal site')
 mappings.coverLetter=['cover letter','attach cover letter','upload cover letter','upload your cover letter']
 mappings.transcript=['transcript','upload transcript','academic transcript','unofficial transcript','school transcript']
+mappings.first.push('given name(s) - latin script','legal given name','first (given) name','first name as it appears on your legal documents')
+mappings.last.push('family name - latin script','legal family name','last (family) name','family name(s)')
+mappings.phone.push('primary phone number','phone (mobile)','mobile telephone number','contact number','telephone (mobile)')
+mappings.phoneCountry.push('country phone code','phone country code','country calling code','dial code')
+mappings.address.push('address line 1 (street address)','street address line 1','address line 1 (street name and number)')
+mappings.city.push('city or town','current location (city)','city name')
+mappings.school.push('college/university','school / college / university','college or university name','name of your university','name of school','educational institution','university / college','current school','current university')
+mappings.major.push('major/field of study','primary major','current major','major or field of study','what is your major','area of concentration')
+mappings.degree.push('degree you are pursuing','degree currently pursuing','degree pursued','current degree program')
+mappings.linkedin.push('linkedin profile (url)','linkedin (url)','linkedin page','your linkedin url','linkedin profile address')
+mappings.gpa.push('current gpa','overall gpa','current cumulative gpa')
+mappings.availability.push('earliest start date','earliest available start date','date available to start','available to start')
+mappings.age18.push('are you 18 years or older','are you at least 18 years of age','are you 18 or older')
+mappings.resume.push('resume / cv upload','upload your resume/cv','resume attachment','attach resume/cv')
+mappings.state.push('state / territory','state/territory','state or territory','state / province / region')
+mappings.availability.push('when can you start','when would you be able to start','what is your earliest available start date')
+mappings.sponsorship.push('will you now or in the future require employer sponsorship for employment authorization in the united states')
+mappings.referred.push('were you referred by a current employee')
+mappings.source.push('how did you hear about this opportunity')
 const aliases=new Map(Object.entries(mappings).flatMap(([name,labels])=>labels.map(label=>[clean(label),name])))
 function alias(label){
- const key=clean(label)
+ const key=clean(label).replace(/ is required$/,'').replace(/^please (?:enter|provide|select|indicate|list) (?:your )?/,'').replace(/^(what is|what.s) your /,'')
  return aliases.get(key)||aliases.get(key.replace(/^(?:please )?(?:enter|provide|share|what is|what's) (?:your )?/,'').replace(/^your /,''))
 }
 export const bankKey=s=>alias(s)?'field:'+alias(s):'question:'+clean(s)
@@ -101,6 +120,13 @@ export function resolve(f,p,answers,id,company=''){
  let profile=document?p[document]?.name:name==='full'?(p.first&&p.last?p.first+' '+p.last:''):name&&!documents.includes(name)?p[name]:''
  if(name==='independentAuthorization')profile=p.authorized==='Yes'&&['Yes','No'].includes(p.sponsorship)?p.sponsorship==='Yes'?'No':'Yes':''
  if(name==='gradMonth')profile=p.gradDate
+ if(name==='sponsorship'&&!profile){
+   if(p.sponsorNow==='Yes'||p.sponsorFuture==='Yes')profile='Yes'
+   else if(p.sponsorNow==='No'&&p.sponsorFuture==='No')profile='No'
+ }
+ if((name==='sponsorNow'||name==='sponsorFuture')&&!profile&&p.sponsorship==='No')profile='No'
+ if(name==='currentLocation'&&!profile&&p.city&&p.state)profile=p.city+', '+p.state
+ if(name==='full'&&p.legalName)profile=p.legalName
  if(name==='year'&&!profile)profile=p.gradDate?.slice(0,4)
  if((perEmployer.has(name)||name==='coverLetter'&&p.forCompany)&&(!company||clean(company)!==clean(p.forCompany||'')))profile=''
  if(reverse)profile=profile==='Yes'?'No':profile==='No'?'Yes':''
@@ -116,7 +142,7 @@ export function resolve(f,p,answers,id,company=''){
  }
  if(!profile&&name==='gradDate'&&stored&&!/^\d{4}-\d\d-\d\d$/.test(stored)&&!exact.length)return {...f,value:'',source:'Needs your answer'}
  let value=select(profile),source=mapped?'Learned mapping':'Profile'
- if(!file&&!mapped&&(!value||scoped.length)&&(scoped.length||!profile||exact.length)){
+ if(!file&&!mapped&&(!value||scoped.length||exact.some(a=>a.correct))&&(scoped.length||!profile||exact.length)){
    value=select(stored)
    source=scoped.length?'This job':'Answer library'
  }

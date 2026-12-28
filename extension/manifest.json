@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.4.0",
-  "description": "Click on a trusted application to fill known answers immediately. Review before submitting.",
+  "version": "1.5.0",
+  "description": "Open and fill selected applications. Review individually or approve automatic submission for one batch.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Fill saved answers on this application"

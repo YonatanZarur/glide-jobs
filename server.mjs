@@ -58,7 +58,7 @@ function saveAnswers(state,items,scope=''){
     const idScope=a.local||specific(label)?scope:''
     if(!scope&&specific(label)&&!state.answers.some(x=>x.uid===a.uid&&x.scope))fail('Save employer-specific answers from the job review screen.')
     const old=state.answers.find(x=>a.uid?x.uid===a.uid:clean(x.label)===clean(label)&&x.scope===idScope)
-    const item={label,value,mapping:mappingKeys.includes(a.mapping)&&state.profile[a.mapping]===value?a.mapping:undefined,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
+    const item={label,value,correct:a.correct===true||old?.correct||undefined,mapping:mappingKeys.includes(a.mapping)&&state.profile[a.mapping]===value?a.mapping:undefined,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
     if(old)Object.assign(old,item)
     else state.answers.push(item)
   }
@@ -101,10 +101,10 @@ function handle(state,action,b){
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
-      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
       const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers?.length){
-        const allowed=select().filter(f=>!f.manual&&!f.document&&!f.value)
+        const allowed=select().filter(f=>!f.manual&&!f.document&&(!f.value||b.answers.some(a=>a.label===f.label&&a.correct)))
         saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)||f.type==='select-multiple'&&a.value.split('\n').every(s=>f.choices.includes(s))))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
       }
       const plan=select()

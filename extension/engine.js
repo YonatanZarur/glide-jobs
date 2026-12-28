@@ -1,3 +1,4 @@
+import {lookupOptions} from './choices.js'
 import {documents} from './profile.js'
 import {resolve,fieldInfo} from './answers.js'
 import {inspectForm} from './form.js'
@@ -105,7 +106,8 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      const local=resolve({...f,index},profile,fresh.answers,result.record.id,result.record.company)
      if(!local||local.manual)return local
      const chosen=local.value||local.localOnly||local.document?local:remote||local
-     return {...chosen,required:f.required}
+     const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
+     return {...chosen,part:f.part,alternatives,required:f.required}
    }).filter(Boolean)
    return result
  }
@@ -122,6 +124,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null
+   const identity=f=>f.part?f.label+' ('+f.part+')':f.label
    const filled=[],attempted=new Map(),failures=new Map()
    let request,result
    for(let pass=0;pass<6;pass++){
@@ -129,7 +132,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      request=await scan(quick)
      if(!request.fields.length&&!job&&!result&&!refresh)break
      result=await prepare(request)
-     const ready=automatic(result.plan,attach).filter(f=>(attempted.get(f.label)||0)<(f.document?1:2))
+     const ready=automatic(result.plan,attach).filter(f=>(attempted.get(identity(f))||0)<(f.document?1:2))
      const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||context.profile.scope==='all')&&!f.choices.length&&!f.manual)
      if(!automaticFill||pass===5||!ready.length&&!needsMenus)break
      if(!ready.length)continue
@@ -137,27 +140,32 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
      const done=await fill(safe,result)
      for(const f of ready){
-       attempted.set(f.label,(attempted.get(f.label)||0)+1)
-       if(done.includes(f.index)){if(!filled.some(old=>old.label===f.label))filled.push(f);failures.delete(f.label)}
-       else failures.set(f.label,f)
+       attempted.set(identity(f),(attempted.get(identity(f))||0)+1)
+       if(done.includes(f.index)){if(!filled.some(old=>identity(old)===identity(f)))filled.push(f);failures.delete(identity(f))}
+       else failures.set(identity(f),f)
      }
      if(!done.length)await new Promise(r=>setTimeout(r,180))
    }
+   for(const f of result?.plan||[])if(failures.has(identity(f))&&!f.document)f.failed=true
    if(failures.size)request.issues=[...(request.issues||[]),'Check on site — '+[...failures.keys()].join(', ')]
    return {request,result,filled}
  }
  async function answer(request,selected){
    context=null
    const answerOf=i=>i.f.value||(i.input?.multiple?[...i.input.selectedOptions].map(o=>o.value).join('\n'):i.input?.value.trim())
-   const answers=selected.filter(i=>i.input&&i.remember?.checked!==false).map(i=>({label:i.f.label,value:answerOf(i),local:i.local.checked,mapping:i.input.dataset?.mappingValue===answerOf(i)?i.input.dataset.mapping:undefined}))
+   const answers=selected.filter(i=>i.input&&i.remember?.checked!==false).map(i=>({label:i.f.label,value:answerOf(i),correct:!!i.f.failed,local:i.local.checked,mapping:i.input.dataset?.mappingValue===answerOf(i)?i.input.dataset.mapping:undefined}))
    const result=await prepare(request,{answers,fill:selected.some(i=>i.f.document),documents:selected.map(i=>i.f.document).filter(Boolean)})
    const approved=selected.flatMap(i=>{
      const actual=result.plan.find(a=>a.index===i.f.index)
      if(!actual||actual.manual)return []
-     if(i.input&&i.remember?.checked===false&&!actual.value)return [{...actual,value:answerOf(i)}]
+     // The user just selected this exact field. A concurrent saved answer or
+     // normalization must never silently discard that explicit selection.
+     if(i.input&&!actual.document)return [{...actual,value:answerOf(i),alternatives:[]}]
      return actual.value===answerOf(i)?[actual]:[]
    })
    const done=await fill(approved,result)
+   const retry=approved.filter(f=>!done.includes(f.index)&&!f.document)
+   if(retry.length)done.push(...await fill(retry,result))
    return approved.filter(f=>done.includes(f.index))
  }
  return {process,answer,match:(request,field)=>call('match',{...request,account:email,field})}

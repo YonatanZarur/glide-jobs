@@ -38,3 +38,19 @@ test('an approved learned mapping reads the current value and never calls AI',as
  await classify(label,options,{model:'mock'},()=>{calls++})
  assert.equal(calls,0)
 })
+test('application captions reuse explicit profile details and reject unrelated variants',()=>{
+ const values={...p,degree:'BS',city:'Cambridge',state:'MA',sponsorship:'No'}
+ for(const [label,want] of [
+   ['Which college or university do you currently attend? *','School A'],
+   ['Please select your college/university (required)*','School A'],
+   ['What degree are you currently pursuing?','BS'],
+   ['Current Location ✱','Cambridge, MA'],
+   ['Are you currently legally authorized to work in the U.S.?','Yes'],
+   ['Will you require Example to sponsor you for a work permit now or in the future in the U.S.?','No'],
+   ['Will you require Example to sponsor you for a work permit now or in the future in the UK?',''],
+   ['Are you currently legally authorized to work in the United States without restriction?',''],
+   ['Phone country','']
+ ])assert.equal(answer(label,{},'Mock',values).value,want,label)
+ assert.equal(answer('Graduation month',{choices:['01','05','09']}).value,'05')
+ assert.equal(answer('Phone country',{choices:['United States (+1)','Canada (+1)']},'Mock',{phoneCountry:'USA'}).value,'United States (+1)')
+})

@@ -10,11 +10,12 @@ export function summary(root,fields){
  const details=add(root,'details')
  add(details,'summary','Review '+fields.length+' filled answers')
  for(const f of fields){
-   add(details,'strong',f.label)
+   add(details,'strong',f.part?f.label+' ('+f.part+')':f.label)
    add(details,'p',f.value)
  }
 }
-export function review(form,flow,{request,result,filled},refresh){
+export function review(form,flow,{request,result,filled},refresh,saving=()=>{},learned=()=>{}){
+ form.onsubmit=e=>e.preventDefault()
  form.replaceChildren()
  summary(form,filled)
  const cardHelp='Click SELECT on the résumé card and reopen Glide while Your Desktop is visible.'
@@ -38,11 +39,12 @@ export function review(form,flow,{request,result,filled},refresh){
    check.type='checkbox'
    check.checked=!f.manual&&!f.document&&!(f.value&&privateQuestion(f.label))
    check.disabled=!!f.manual
-   add(title,'strong',f.label||'Unlabeled field')
+   add(title,'strong',f.part?f.label+' ('+f.part+')':f.label||'Unlabeled field')
    if(f.document)add(row,'p','Check to attach. The site may upload this file immediately.')
    if(request.fields[f.index]?.followUp)add(row,'p','Choosing No will reveal a follow-up question.')
    if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
-   if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
+   if(f.value&&!f.failed){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
+   if(f.failed)add(row,'p','The site did not accept '+f.value+'. Correct it here or choose the option on site.')
    const input=add(row,f.choices.length?'select':'textarea')
    input.setAttribute('aria-label',f.label)
    if(f.choices.length){
@@ -50,8 +52,10 @@ export function review(form,flow,{request,result,filled},refresh){
      else input.add(new Option('Choose an answer',''))
      f.choices.forEach(c=>input.add(new Option(c,c)))
    }else input.placeholder='Leave blank to skip'
+   if(f.failed){input.value=f.value;check.checked=false}
+   input.oninput=()=>{check.checked=!!input.value.trim()}
    const rememberLabel=add(row,'label'),remember=add(rememberLabel,'input')
-   remember.type='checkbox';remember.checked=!privateQuestion(f.label)
+   remember.type='checkbox';remember.checked=!f.part&&!privateQuestion(f.label);remember.disabled=!!f.part
    add(rememberLabel,'span','Save this answer')
    add(row,'br')
    const label=add(row,'label'),local=add(label,'input')
@@ -72,11 +76,11 @@ export function review(form,flow,{request,result,filled},refresh){
          if(!suggestion){add(row,'p','No confident match.');return}
          const accept=add(row,'button','Use '+suggestion.label+' · '+suggestion.value)
          accept.type='button'
-         accept.onclick=()=>{input.value=suggestion.value;input.dataset.mapping=suggestion.key||'';input.dataset.mappingValue=suggestion.value;accept.remove()}
+         accept.onclick=()=>{input.value=suggestion.value;check.checked=true;input.dataset.mapping=suggestion.key||'';input.dataset.mappingValue=suggestion.value;accept.remove()}
        }catch(e){add(row,'p',e.message)}
      }
    }
-   inputs.push({f,check,input,local,remember})
+   inputs.push({f:f.failed?{...f,value:''}:f,check,input,local,remember})
  }
  form.onsubmit=e=>e.preventDefault()
  if(!inputs.length)return
@@ -88,9 +92,13 @@ export function review(form,flow,{request,result,filled},refresh){
    const selected=selectedItems(inputs)
    if(!selected.length){note.textContent='Choose or enter an answer first.';return}
    submit.disabled=true
+   saving(true)
+   note.textContent='Applying answers…'
    try{
      const done=await flow.answer(request,selected)
+     saving(false)
+     if(selected.some(i=>i.input&&i.remember.checked))learned()
      await refresh([...filled,...done],selected.length-done.length)
-   }catch(err){note.textContent=err.message;submit.disabled=false}
+   }catch(err){saving(false);note.textContent=err.message;submit.disabled=false}
  }
 }

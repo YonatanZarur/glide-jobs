@@ -41,6 +41,7 @@ async function api(path,body={}){
  const res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  const json=await res.json()
  if(!res.ok)throw Error(json.error)
+ if(['profile','answer'].includes(path))window.dispatchEvent(new Event('glide:learned'))
  return json
 }
 function toast(msg){
@@ -102,10 +103,10 @@ function batchBar(){
  if(!bar)return
  const count=selectedJobs.size
  bar.hidden=!list.length&&!count
- bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Select roles across companies. Review each application before submission.</div>'+
+ bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Glide opens Apply and continues through each form. Approve automatic submission in the queue or review individually.</div>'+
    (count?documents.filter(k=>profile()[k]).map(k=>'<label class="small"><input type="checkbox" data-doc="'+k+'" '+(uploadSelection.has(k)?'checked':'')+'> Attach '+({resume:'résumé',coverLetter:'cover letter',transcript:'transcript'})[k]+' </label>').join(''):'')+'</div><div class="row">'+
    (count?button('Clear','unpick','link'):'')+(list.length?button('Select All','pickall'):'')+
-   (count?button('Autofill '+count+(count===1?' role':' roles'),'batch','primary'):'')+'</div>'
+   (count?button('Autofill '+count+(count===1?' role':' roles'),'batch')+button('Auto-apply to '+count,'autoapply','primary'):'')+'</div>'
 }
 document.addEventListener('change',e=>{
  const doc=e.target.dataset.doc
@@ -128,12 +129,12 @@ function updateSelection(){
    b.textContent=on?'✓ Selected':'Select'
  }
 }
-function launchBatch(){
+function launchBatch(auto=false){
  const ids=[...selectedJobs.keys()]
  if(!ids.length||ids.length>25&&!confirm('Open '+ids.length+' employer tabs?'))return
  const timer=setTimeout(()=>toast('Reload Glide Autofill in Chrome Extensions and refresh this page to connect.'),1500)
  window.addEventListener('glide:opened',()=>clearTimeout(timer),{once:true})
- window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:[...uploadSelection]})}))
+ window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:[...uploadSelection],auto})}))
 }
 function discover(){
  const suggested=page==='suggested'
@@ -280,7 +281,7 @@ function editProfile(next){
  <details><summary>Custom question</summary>${field('Question','customLabel')}${area('Reusable answer','customValue')}<small>Edit custom questions in the answer library.</small></details>
  <h3 class="section">Autofill settings</h3>
  ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
- <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. Review your information on the employer’s website before submitting.</div>`,
+ <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. In a batch, approve automatic submission once or review individually.</div>`,
  'Save profile',async (b,form)=>{
    if(!b.type){form.elements.type.focus();throw Error('Choose a job type.')}
    b.companies=b.companies.split(/[\n,]/).map(s=>s.trim()).filter(Boolean)
@@ -407,7 +408,8 @@ async function action(k,v){
    return updateSelection()
  }
  case 'unpick':selectedJobs.clear();return updateSelection()
- case 'batch':return requireUser(launchBatch)
+ case 'batch':return requireUser(()=>launchBatch())
+ case 'autoapply':return requireUser(()=>launchBatch(true))
  case 'find':case 'apply':return navigate(k)
  case 'jobs':return requireUser(()=>{tab='';navigate('jobs')})
  case 'tab':tab=v;return myJobs()
@@ -452,6 +454,9 @@ async function sync(){
  user=await api('me')
  if(previous.email!==user.email){restoreSelection();filters={};navigate('find');return}
  header()
+ let changed=false
+ for(const [id] of selectedJobs)if(record(id)?.kind==='applied'){selectedJobs.delete(id);changed=true}
+ if(changed)updateSelection()
  if(user.notices?.some(n=>n.time>user.seen&&!previous.notices?.some(m=>m.id===n.id&&m.text===n.text)))toast('New notification · Check the bell for details')
  if(!modal.open&&page==='jobs')myJobs()
 }

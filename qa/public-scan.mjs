@@ -27,6 +27,7 @@ try{
        }
        const summary=await p.evaluate('('+inspectForm.toString()+')(location.href,null,null,{quick:true})')
        console.log(u.host,summary.error||[summary.fields.length,summary.fields.filter(f=>f.required).length,summary.fields.filter(f=>f.manual).length,summary.fields.map(f=>f.type+' '+f.label.slice(0,85))])
+       if(summary.fields?.length)console.log(u.host,await p.locator('form').evaluateAll(fs=>fs.map(f=>[f.method,f.noValidate,[...f.querySelectorAll('button,input[type=submit]')].filter(e=>e.type==='submit').map(b=>[b.innerText||b.value,b.type]),f.querySelectorAll('iframe,[data-sitekey]').length])))
        if(summary.error)console.log(u.host,await p.locator('iframe[src*="captcha" i],.g-recaptcha,[data-sitekey],input[type=password]').evaluateAll(ns=>ns.map(n=>[n.title,n.className,n.offsetWidth,n.offsetHeight,!!n.closest('.grecaptcha-badge')])) )
        if(summary.fields?.length||summary.error)break
      }catch(e){console.log(u.host,e.message.split('\n')[0].slice(0,100))}

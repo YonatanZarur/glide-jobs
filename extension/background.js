@@ -2,8 +2,12 @@ chrome.runtime.onMessage.addListener(({url},sender,respond)=>{
  if(sender.url!=='http://127.0.0.1:4317/'||sender.frameId!==0||!url?.startsWith(chrome.runtime.getURL('batch.html')+'#'))return
  navigator.locks.request('glide-queue',async()=>{
    const contexts=await chrome.runtime.getContexts({contextTypes:['TAB']})
-   const found=contexts.find(c=>c.documentUrl===url)
-   if(found)await chrome.tabs.update(found.tabId,{active:true})
+   const identity=s=>s?.startsWith(chrome.runtime.getURL('batch.html')+'#')?JSON.stringify(JSON.parse(decodeURIComponent(s.split('#')[1])).ids?.sort()):null
+   const found=contexts.find(c=>identity(c.documentUrl)===identity(url))
+   if(found){
+     await chrome.tabs.update(found.tabId,{active:true})
+     if(JSON.parse(decodeURIComponent(url.split('#')[1])).auto)await chrome.runtime.sendMessage({kind:'requestApproval',tabId:found.tabId}).catch(()=>{})
+   }
    else await chrome.tabs.create({url})
  }).then(()=>respond(true),()=>respond(false))
  return true

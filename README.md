@@ -1,6 +1,6 @@
 # Glide
 
-Glide is a local job search and application assistant. Explore live employer postings, save an encrypted profile, and fill known answers on supported forms. In the application queue, compatible final forms can be submitted together after you review and confirm them.
+Glide is a local job search and application assistant. Explore live employer postings, save an encrypted profile, and fill known answers on supported forms. In the application queue, compatible final forms can be submitted together after individual review or explicit batch approval.
 
 ## Run locally
 
@@ -24,10 +24,10 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 
 ## Multiple applications
 
-1. Open **Suggested** with a completed profile. Enter a title if your profile has no target role. Select individual postings across companies, or choose **Select visible**. Selection persists across filters and searches in this dashboard tab.
-2. Choose **Autofill** to open the queue. Review the employers and sites. Opt in to attaching your saved résumé if desired. Choose **Fill selected applications** and grant Chrome access for those sites. The queue opens two roles at a time. Stop queue halts pending launches after current work. Close the queue when finished.
-3. Each card reports progress independently. Some sites first require opening the application, signing in, or completing an extra step. Choose **View application**, then **Check again** after reaching the form. Redirection to another posting or an unapproved host requires separate review. Unanswered questions can be completed in the queue.
-4. For a compatible single-page standard form with a unique Submit Application button, expand the final review and check each application you approve. **Submit reviewed applications** asks for confirmation before making any attempt. A changed form must be reviewed again. Other sites require submission on the employer page. A submission attempt does not prove acceptance. Check the employer confirmation and mark successful applications applied in My jobs.
+1. Open **Suggested** and select individual jobs or **Select All**. Check which saved documents to attach. Sites can collect information immediately.
+2. Choose **Auto-apply** and confirm the listed companies and jobs to authorize automatic submission for this batch. Choose **Autofill** for individual review instead. Allow Chrome access when prompted. Keep Glide and the queue open.
+3. Glide follows supported Apply and Next buttons. Answer missing questions in the queue. **Save and fill answers** also updates other waiting applications when a reusable answer matches. Use **View application** for sign-in, verification or an unsupported control.
+4. Only compatible final forms qualify. A changed website needs separate approval. Use **Stop automatic submission** to revoke outstanding approvals. Reloading the queue also revokes them. Glide checks for a receipt and locks uncertain attempts against retries. Verify uncertain results with the employer.
 5. Glide blocks jobs marked applied and guards against repeat queue submissions in this Chrome profile. It cannot identify every repost, external submission or alternate URL. Removing a record deletes its server-side lock and job-specific answers.
 
 ## Scope and limitations
@@ -49,7 +49,7 @@ Use My profile to edit or remove data, replace a résumé, delete saved answers 
 
 ## Autofill and token accounting
 
-The extension uses ordinary JavaScript for scanning, choice selection, file handling, review and fill. The server resolves exact questions and curated aliases. Job-only answers are scoped to a posting. Explicitly mark any other contextual answers job-only. Only the queue can request submission, following final review and confirmation. After updates, reload Glide Autofill in Chrome’s extension manager.
+The extension uses ordinary JavaScript for scanning, choice selection, file handling, review and fill. The server resolves exact questions and curated aliases. Job-only answers are scoped to a posting. Explicitly mark any other contextual answers job-only. Only the queue can request submission, following individual review or explicit batch approval. After updates, reload Glide Autofill in Chrome’s extension manager.
 
 AI is off by default. To opt in, set GLIDE_AI_URL to a trusted HTTPS Chat Completions endpoint or an HTTP endpoint on 127.0.0.1, GLIDE_AI_MODEL to the model identifier and GLIDE_AI_KEY if required. Supply GLIDE_INPUT_PER_MILLION and GLIDE_OUTPUT_PER_MILLION as USD prices per million tokens. Keep secrets in the server environment only.
 

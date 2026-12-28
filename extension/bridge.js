@@ -1,10 +1,11 @@
 if(location.href==='http://127.0.0.1:4317/'){
+ window.addEventListener('glide:learned',()=>chrome.runtime.sendMessage({kind:'learned'}).catch(()=>{}))
  window.addEventListener('glide:batch',async e=>{
    if(!navigator.userActivation.isActive)return
-   const {ids,attach}=JSON.parse(e.detail)
+   const {ids,attach,auto}=JSON.parse(e.detail)
    if(!Array.isArray(ids)||!ids.length||!ids.every(id=>typeof id==='string'))return
    // Only posting IDs travel to the extension. It looks up the trusted listing again.
-   const url=chrome.runtime.getURL('batch.html')+'#'+encodeURIComponent(JSON.stringify({ids:[...new Set(ids)],attach}))
+   const url=chrome.runtime.getURL('batch.html')+'#'+encodeURIComponent(JSON.stringify({ids:[...new Set(ids)],attach,auto:auto===true}))
    const opened=await chrome.runtime.sendMessage({url})
    if(opened)window.dispatchEvent(new Event('glide:opened'))
  })

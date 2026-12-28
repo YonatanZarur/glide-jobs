@@ -1,0 +1,43 @@
+// Runs in the isolated world. Reinspect the destination and form immediately before clicking.
+export function navigation(url,mode='inspect',expected=''){
+ if(location.href!==url)return {blocked:'Page changed'}
+ const visible=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden=true]')&&e.checkVisibility({visibilityProperty:true,opacityProperty:true})&&e.getBoundingClientRect().width>1&&e.getBoundingClientRect().height>0
+ const frames=[...document.querySelectorAll('iframe')].filter(n=>visible(n)&&n.contentDocument?.location.origin===location.origin)
+ const docs=[document,...frames.map(e=>e.contentDocument)]
+ for(const root of docs)for(const n of root.querySelectorAll('*'))if(n.shadowRoot)docs.push(n.shadowRoot)
+ const all=s=>docs.flatMap(doc=>[...doc.querySelectorAll(s)].filter(visible))
+ const clean=s=>String(s||'').replace(/[\ue000-\uf8ff›»→]/g,'').replace(/\s+/g,' ').trim()
+ const caption=e=>clean(e.innerText||e.value||e.getAttribute('aria-label')||e.title)
+ const buttons=all('a[href],button,[role=button],input[type=submit],input[type=button]').filter(e=>!e.closest('footer,[role=menu],[role=listbox],aside,form[role=search]'))
+ const receipt=all('h1,h2,h3,[role=status],[data-automation-id=confirmationMessage]').some(e=>/^(?:thank you for (?:your application|applying)|(?:your )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|we (?:have )?received your application)(?:[.!\s]|$)/i.test(caption(e)))
+ if(receipt||mode==='receipt')return {receipt}
+ if(all('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]').some(e=>!e.closest('.grecaptcha-badge')))return {blocked:'Sign in or verify on site'}
+ const error=all('[aria-invalid=true],[role=alert],.field-error,.validation-error,[data-automation-id=inputError]').find(e=>e.getAttribute('aria-invalid')==='true'||caption(e))
+ const controls=all('input:not([type=hidden],[type=submit],[type=button]),select,textarea,[role=combobox]').filter(e=>!e.closest('nav,footer,[role=search],form[role=search]')&&!e.disabled)
+ const menuLinks=all('[role=menuitem],.dropdown-menu a,[role=menu] a').filter(e=>/^(apply now|apply manually|apply for this (job|position)|apply with resume)$/i.test(caption(e))&&!e.closest('form'))
+ const apply=buttons.filter(e=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|i['’]m interested)$/i.test(caption(e))&&!e.form&&!e.closest('form'))
+ const next=buttons.filter(e=>/^(?:next(?: step)?|continue(?: to (?:next step|review|application))?|save (?:and|&) continue|review(?: application)?|proceed to review)$/i.test(caption(e))&&!e.closest('nav')&&!e.hasAttribute('formaction'))
+ const submit=buttons.filter(e=>/^submit (?:my )?application$/i.test(caption(e)))
+ const step=clean(document.querySelector('[aria-current=step],h2,h1')?.innerText)
+ const kind=mode==='apply'?'apply':'next'
+ const menuButtons=apply.filter(e=>e.getAttribute('aria-haspopup')==='true'||e.getAttribute('aria-haspopup')==='menu'||e.matches('[data-toggle=dropdown],.dropdown-toggle'))
+ const pool=kind==='apply'?(menuLinks.length?menuLinks:menuButtons.length===apply.length&&apply.every(e=>caption(e)===caption(apply[0]))?apply.slice(0,1):apply):next
+ const unique=pool.length===1||pool.length&&pool[0].href&&pool.every(e=>e.href===pool[0].href)
+ const b=unique&&pool[0]
+ if(!b)return {ambiguous:pool.length>1,final:!!submit.length}
+ const dropdown=menuButtons.includes(b)
+ const dest=b.href&&!dropdown?new URL(b.href):null
+ if(dest&&(dest.protocol!=='https:'||dest.username||dest.password||b.hasAttribute('download')))return {blocked:'Check link on site'}
+ const signature=JSON.stringify([url,step,dropdown,caption(b),dest?.href,...controls.map(n=>[n.id,n.name,n.type,n.getAttribute('aria-label'),n.labels?.[0]?.innerText?.slice(0,90)])])
+ if(docs.some(doc=>/\bby (?:clicking|selecting|continuing|proceeding|applying)[^.]{0,120}\b(agree|consent|acknowledge|certify|authorize)\b/i.test(doc.body?.innerText||'')))return {blocked:'Review the agreement on site'}
+ if(kind==='next'){
+   if(submit.length||b.form&&new URL(b.form.action).origin!==location.origin||!controls.length||b.form&&controls.every(c=>c.form!==b.form)||dest&&dest.origin!==location.origin)return {blocked:'Check the next step on site'}
+   if(error||controls.some(e=>e.validity?.valid===false)||all('form :invalid').length)return {blocked:'Check required fields or validation errors on site'}
+ }
+ if(b.disabled||b.getAttribute('aria-disabled')==='true')return {blocked:'Waiting for the site to enable '+caption(b)}
+ if(!expected)return {signature,destination:dest?.origin||location.origin,href:dest?.href,popup:b.target==='_blank'}
+ if(expected!==signature)return {blocked:'Form changed'}
+ if(kind==='apply'&&dest&&b.target==='_blank')return {open:dest.href}
+ b.click()
+ return {clicked:true,dropdown}
+}

@@ -13,6 +13,11 @@ async function start(){
  const tracked=await chrome.runtime.sendMessage({kind:'associate',id:tab.id,email}).catch(()=>null)
  if(tracked?.title){
    status.textContent='This tab is tracked for '+tracked.title+'.'
+   const view=document.createElement('button')
+   view.textContent='Open this job in the queue'
+   view.type='button'
+   view.onclick=()=>chrome.runtime.sendMessage({kind:'associate',id:tab.id,email,focus:true})
+   form.append(view)
    const fill=document.createElement('button')
    fill.textContent='Fill this tab on '+new URL(tab.url).hostname
    fill.type='button'
