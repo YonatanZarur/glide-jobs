@@ -13,16 +13,27 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;background:#2459
 button:disabled{opacity:.6;cursor:default}button.secondary{color:#2459e9;background:#edf3ff}
 select,textarea{display:block;padding:8px;border-radius:8px;border:1px solid #c5d2e5;width:100%;margin:6px 0}
 p{white-space:pre-line}.status{font-weight:600;color:#194192}strong{display:block}section strong{display:inline}
+h2{font-size:17px;margin:0}article{border-left:4px solid #9aa9c1}article.ready{border-left-color:#21805c}article.attention{border-left-color:#bb7605}
+article.ready .status{color:#176443}article.attention .status{color:#875105}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.actions button{padding:8px 12px;margin:4px 0}.actions details{border:0;margin:0;padding:0 5px}.actions summary{margin:0;font-size:14px}
+.actions details button{background:transparent;color:#415678}
+form:empty,article>div:empty{display:none}
+article small{overflow-wrap:anywhere}details:not([open]){padding-bottom:0}summary{margin:0}
+.filter{display:block;font-size:14px;margin:18px 0}.filter span{color:#536781;float:right}
+main:has(#attention:checked) article:not(.attention){display:none}
+@media(max-width:540px){.filter span{display:block;float:none;margin:5px 0}main{margin-top:14px}}
 </style>
 <main>
 <h1>Application queue</h1>
 <header>
 <p id="status" role="status">Checking selected jobs…</p>
-<p>Click Apply if a posting opens first. Glide continues through supported steps. Sites can collect answers immediately. Review finished forms here before submission. Keep this queue and Glide open. Reloading cancels automatic submission approval.</p>
+<p>Keep Glide open. Complete any sign-in or missing steps on site. Glide follows along and stops for review.</p>
 <label hidden id="pdf"><input type="checkbox"> Attach my saved résumé to matching fields on these sites</label>
 <label id="moreDocs" hidden><input type="checkbox"> Also attach saved cover letter and transcript when requested</label>
 <div><button id="start" disabled>Fill selected applications</button><button class="secondary" id="stop" hidden>Stop queue</button></div>
 </header>
+<label class="filter"><input id="attention" type="checkbox"> Show only jobs that need me <span id="counts"></span></label>
 <div id="queue"></div>
 </main>
 <script type="module" src="batch.js"></script>

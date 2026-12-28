@@ -23,7 +23,7 @@ async function start(){
    fill.type='button'
    fill.onclick=async()=>{
      await chrome.runtime.sendMessage({kind:'associate',id:tab.id,email,address:tab.url})
-     status.textContent='Check your application queue for progress or resume a paused job there.'
+     status.textContent='Check your application queue for progress.'
    }
    form.append(fill)
    return

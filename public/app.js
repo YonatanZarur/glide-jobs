@@ -95,25 +95,40 @@ function restoreSelection(){
  uploadSelection.clear()
  selectedJobs.clear()
  if(authenticated())for(const id of JSON.parse(sessionStorage.getItem(selectionKey())||'[]'))
-   if(record(id)?.kind!=='applied')selectedJobs.set(id,{id})
+   if(!record(id)?.queued&&record(id)?.kind!=='applied')selectedJobs.set(id,{id})
 }
 const uploadSelection=new Set()
-let parallel=4,openApply=false
+let parallel=4
+let attachResume=localStorage.getItem('glide-attach-resume')!=='off'
+let learnBasics=localStorage.getItem('glide-learn-basics')!=='off'
 function batchBar(){
  const bar=$('#batch')
  if(!bar)return
+ if(profile().resume&&attachResume)uploadSelection.add('resume')
+ else uploadSelection.delete('resume')
  const count=selectedJobs.size
  bar.hidden=!list.length&&!count
- bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Glide waits for your Apply click and stops for review. Sites can collect answers immediately.</div>'+
-   '<label class="small">Concurrent jobs <select id="parallel">'+options(Array.from({length:10},(_,i)=>String(i+1)),String(parallel))+'</select></label> <label class="small"><input id="openApply" type="checkbox" '+(openApply?'checked':'')+'> Open Apply for me</label> '+
+ if(!count){
+   bar.innerHTML='<strong>0 selected</strong>'+button('Select All','pickall')
+   return
+ }
+ bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Auto-apply opens Apply for you. Both modes stop for review and move roles to My jobs. Sites can collect answers immediately.</div>'+
+   '<label class="small">Concurrent jobs <select id="parallel">'+options(Array.from({length:10},(_,i)=>String(i+1)),String(parallel))+'</select></label> <label class="small"><input id="learnBasics" type="checkbox" '+(learnBasics?'checked':'')+'> Remember basic details I enter on forms</label> '+
    (count?documents.filter(k=>profile()[k]).map(k=>'<label class="small"><input type="checkbox" data-doc="'+k+'" '+(uploadSelection.has(k)?'checked':'')+'> Attach '+({resume:'résumé',coverLetter:'cover letter',transcript:'transcript'})[k]+' </label>').join(''):'')+'</div><div class="row">'+
    (count?button('Clear','unpick','link'):'')+(list.length?button('Select All','pickall'):'')+
    (count?button('Autofill '+count+(count===1?' role':' roles'),'batch','primary')+button('Auto-apply to '+count,'autoapply'):'')+'</div>'
 }
 document.addEventListener('change',e=>{
  if(e.target.id==='parallel')parallel=Number(e.target.value)
- if(e.target.id==='openApply')openApply=e.target.checked
+ if(e.target.id==='learnBasics'){
+   learnBasics=e.target.checked
+   localStorage.setItem('glide-learn-basics',learnBasics?'on':'off')
+ }
  const doc=e.target.dataset.doc
+ if(doc==='resume'){
+   attachResume=e.target.checked
+   localStorage.setItem('glide-attach-resume',attachResume?'on':'off')
+ }
  if(doc)e.target.checked?uploadSelection.add(doc):uploadSelection.delete(doc)
 })
 function pick(id){
@@ -143,12 +158,20 @@ function launchBatch(auto=false,resume=false){
    if(resume||owner!==user.email)return
    try{
      const saved=await api('queue',{ids})
-     if(owner===user.email)user.lastBatch=saved.lastBatch
+     if(owner!==user.email)return
+     user.lastBatch=saved.lastBatch
+     for(const id of ids)selectedJobs.delete(id)
+     rememberSelection()
+     if(['find','suggested'].includes(page)){
+       updateSelection()
+       await results()
+     }
+     toast('Moved to My jobs → In progress')
    }catch{toast('Queue opened. Could not save this batch for later.')}
  }
  window.addEventListener('glide:opened',opened,{once:true})
  setTimeout(()=>window.removeEventListener('glide:opened',opened),10000)
- window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:resume?[]:[...uploadSelection],auto,parallel,manualApply:resume||!openApply&&!auto})}))
+ window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:resume?[]:[...uploadSelection],learnBasics:!resume&&learnBasics,parallel,manualApply:resume||!auto})}))
 }
 function discover(){
  const suggested=page==='suggested'
@@ -312,7 +335,7 @@ function editProfile(next){
  <details><summary>Custom question</summary>${field('Question','customLabel')}${area('Reusable answer','customValue')}<small>Edit custom questions in the answer library.</small></details>
  <h3 class="section">Autofill settings</h3>
  ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
- <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. In a batch, approve automatic submission once or review individually.</div>`,
+ <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. Both batch modes stop for review. Check every answer before sending.</div>`,
  'Save profile',async (b,form)=>{
    if(!b.type){form.elements.type.focus();throw Error('Choose a job type.')}
    b.companies=b.companies.split(/[\n,]/).map(s=>s.trim()).filter(Boolean)
@@ -498,9 +521,9 @@ async function sync(){
  if(previous.email!==user.email){restoreSelection();filters={};navigate('find');return}
  header()
  let changed=false
- for(const [id] of selectedJobs)if(record(id)?.kind==='applied'){selectedJobs.delete(id);changed=true}
+ for(const [id] of selectedJobs)if(record(id)?.queued||record(id)?.kind==='applied'){selectedJobs.delete(id);changed=true}
  if(changed)updateSelection()
- if(!modal.open&&['find','suggested'].includes(page)&&user.records?.some(r=>r.kind==='applied'&&!previous.records?.some(p=>p.id===r.id&&p.kind==='applied')))await results()
+ if(!modal.open&&['find','suggested'].includes(page)&&user.records?.some(r=>(r.queued||r.kind==='applied')&&!previous.records?.some(p=>p.id===r.id&&(p.queued||p.kind==='applied'))))await results()
  if(user.notices?.some(n=>n.time>user.seen&&!previous.notices?.some(m=>m.id===n.id&&m.text===n.text)))toast('New notification · Check the bell for details')
  if(!modal.open&&page==='jobs')myJobs()
 }

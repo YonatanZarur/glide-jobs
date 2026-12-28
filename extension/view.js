@@ -11,24 +11,18 @@ export function summary(root,fields){
  add(details,'summary','Review '+fields.length+' filled answers')
  for(const f of fields){
    add(details,'strong',f.part?f.label+' ('+f.part+')':f.label)
-   add(details,'p',f.value)
+   add(details,'p',f.value+(f.source==='US citizenship'?' · Based on saved US citizenship':''))
  }
 }
 export function review(form,flow,{request,result,filled},refresh,saving=()=>{},learned=()=>{}){
  form.onsubmit=e=>e.preventDefault()
  form.replaceChildren()
  summary(form,filled)
- const cardHelp='Click SELECT on the résumé card and reopen Glide while Your Desktop is visible.'
+ const cardHelp='Open the résumé picker and choose Your Desktop. Glide will check the upload field.'
  if(!result){add(form,'p','No empty accessible fields. Check the current step or open the application directly.');return}
  const {plan,record}=result
- const meter=add(form,'small')
- function report(u={}){
-   const cost=u.missing||u.unpriced?'cost unknown':'$'+(u.cost||0).toFixed(6)+' estimated'
-   meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+'Matching runs locally.'
- }
- report(record.usage)
  if(request.issues?.length)add(form,'p',request.issues.join(' · '))
- if(!plan.length)add(form,'p','No more matching fields detected. Check the employer form before submitting.')
+ if(!plan.length)return
  const inputs=[]
  for(const f of plan){
    const row=add(form,'section')

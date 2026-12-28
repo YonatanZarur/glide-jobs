@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {Vault,fail} from './vault.mjs'
 import {employer,jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
-import {clean,resolve,specific,interpret} from './answers.mjs'
+import {clean,resolve,specific,interpret,fieldInfo,bankKey} from './answers.mjs'
 
 const port=Number(process.env.PORT||4317)
 const host='127.0.0.1:'+port
@@ -87,9 +87,29 @@ function remember(state,b,kind){
 }
 function handle(state,action,b){
   switch(action){
+    case 'learn':{
+      const record=state.records.find(r=>r.id===b.id&&r.kind==='draft')
+      const label=str(b.answer?.label,100),value=str(b.answer?.value,300)
+      const field=fieldInfo({label,required:true},state.profile)
+      if(!record||!value||field.manual||!mappingKeys.includes(field.name)||specific(label)||
+         state.profile[field.name]||state.answers.some(a=>!a.scope&&bankKey(a.label)===bankKey(label)))return {saved:false}
+      saveAnswers(state,[{label,value}])
+      return {saved:true}
+    }
     case 'queue':{
       if(!Array.isArray(b.ids)||b.ids.length>20000||b.ids.some(id=>!jobs.has(id)))fail('Refresh the job list before saving this batch.')
       state.lastBatch=[...new Set(b.ids)]
+      const existing=new Map(state.records.map(r=>[r.id,r]))
+      for(const id of state.lastBatch){
+        const j=jobs.get(id)
+        let r=existing.get(id)
+        if(r?.kind==='applied')continue
+        if(!r){
+          r={id,url:j.url,title:j.title,company:j.company,deadline:j.deadline||''}
+          state.records.push(r)
+        }
+        Object.assign(r,{kind:'draft',queued:true,updated:Date.now()})
+      }
       return {lastBatch:state.lastBatch}
     }
     case 'profile':saveProfile(state,b);break
@@ -111,7 +131,7 @@ function handle(state,action,b){
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
-      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),prediction:b.predictions?.[index],ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const fields=b.fields.map((f,index)=>({index,jobLocation:jobs.get(r.id)?.location||'',label:str(f.label,1000),prediction:b.predictions?.[index],ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
       const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers?.length){
         const allowed=select().filter(f=>!f.manual&&!f.document&&(!f.value||b.answers.some(a=>a.label===f.label&&a.correct)))
@@ -150,7 +170,8 @@ async function api(req,res,action){
   if(action==='me'){
     if(b.forAutofill&&state){
       const {profile,email,answers,records}=state
-      return {profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},email,answers,records:records.map(({url,kind,id,title,company})=>({url,kind,id,title,company}))}
+      const listings=Array.isArray(b.listings)?b.listings.slice(0,20000).map(id=>jobs.get(id)).filter(Boolean).map(summary):undefined
+      return {listings,profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},email,answers,records:records.map(({url,kind,id,title,company})=>({url,kind,id,title,company}))}
     }
     return state?current(state):{}
   }
@@ -181,7 +202,7 @@ async function api(req,res,action){
       b.predictions.push(predict?await interpret(f):null)
     }
     if(vault.session(token)!==session)fail('Sign in again.',401)
-    state=vault.read(session)
+    if(b.predictions.length)state=vault.read(session)
   }
   if(action==='lookup'){
     const url=link(b.url),id=identity(url),j=jobs.get(id),record=state.records.find(r=>r.id===id)
@@ -189,8 +210,11 @@ async function api(req,res,action){
     const meta=await questions(url).catch(()=>null)
     return {url,title:j?.title||record?.title||meta?.title,company:j?.company||record?.company||meta?.company,fields:meta?.fields,deadline:record?.deadline||j?.deadline||meta?.deadline}
   }
+  // A queue rescan often leaves the draft unchanged. Avoid re-encrypting every PDF.
+  const draft=action==='prepare'&&!b.answers?.length&&state.records.find(r=>r.url===b.url&&r.kind==='draft')
+  const previous=draft&&JSON.stringify(draft.missing)
   const result=handle(state,action,b)
-  vault.save(session,state)
+  if(!draft||previous!==JSON.stringify(result.record.missing))vault.save(session,state)
   return result||current(state)
 }
 

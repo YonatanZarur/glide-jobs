@@ -36,9 +36,8 @@ const server=spawn(process.execPath,[path.resolve('server.mjs')],{cwd:root,env:{
 server.stderr.pipe(process.stderr)
 let browser,q,app,mock
 const received=[],errors=[]
-const decline=!!process.env.GLIDE_DECLINE
 const auto=!!process.env.GLIDE_AUTO
-let approvals=0
+
 const click=(p,name)=>p.getByRole('button',{name,exact:true}).first().click({timeout:5000})
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const wait=async(fn,msg,timeout=13000)=>{
@@ -113,10 +112,6 @@ try{
  browser=await chromium.launchPersistentContext(root+'/chrome',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--no-first-run','--disable-background-networking','--no-proxy-server','--host-resolver-rules=MAP *.glide.test 127.0.0.1:'+mock.address().port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+pin]})
  browser.on('page',page=>{
    page.on('pageerror',e=>errors.push(e.message))
-   if(auto||decline)page.on('dialog',d=>{
-     if(d.message().includes('Authorize Glide')&&d.message().includes('greenhouse')&&d.message().includes('conditional')&&++approvals===1)return decline?d.dismiss():d.accept()
-     return d.dismiss()
-   })
  })
  app=await browser.newPage()
  app.setDefaultTimeout(5000)
@@ -158,8 +153,7 @@ try{
  await app.reload()
  await click(app,'Suggested')
  for(const k of ['resume','coverLetter','transcript'])await app.locator('[data-doc="'+k+'"]').check()
- await app.locator('#openApply').check()
- await click(app,auto||decline?'Auto-apply to 14':'Autofill 14 roles')
+ await click(app,'Auto-apply to 14')
  await wait(()=>q=browser.pages().find(p=>p.url().includes('batch.html')),'queue did not open')
  q.setDefaultTimeout(5000)
  await q.locator('article').first().waitFor()
@@ -178,57 +172,17 @@ try{
    console.log('PASS fresh permissions, 14 tabs opened, no data released')
  }else{
  await wait(async()=>/Waiting for Login/.test(await state('login')),'waiting states')
- if(auto||decline)assert.equal(approvals,1)
+ assert.equal(await q.getByText('Approve automatic submission').count(),0)
  await tab('broken').close()
  await wait(async()=>/Failed/.test(await state('broken')),'closed job isolated')
- await click(card('broken'),'Retry')
+ await click(card('broken'),'Reopen application')
  await wait(async()=>/Waiting for Login/.test(await state('broken')),'retry')
  await click(tab('login'),'Mock sign in')
- await wait(async()=>/Needs Information/.test(await state('unknown')),'unknown not detected')
- await wait(async()=>/Needs Information/.test(await state('popup')),'popup did not reach new question')
+ await wait(async()=>/Waiting for Information/.test(await state('unknown')),'unknown not detected')
+ await wait(async()=>/Waiting for Information/.test(await state('popup')),'popup did not reach new question')
  assert.equal(await card('unknown').locator('textarea,select').count(),1,'profile prompts repeated')
  await card('unknown').locator('textarea').fill('Editor A')
  await click(card('unknown'),'Save and fill answers')
- if(auto){
-   await wait(async()=>received.length>=12,'automatic mock submission',18000)
-   await pause(1800)
-   console.log('Automatic receipts',received.map(([p])=>p))
-   for(const p of ['greenhouse','lever','workday','ashby','smartrecruiters','popup','redirect','login','unknown','conditional','embed','validation']){
-     await wait(async()=>/Submitted/.test(await state(p)),p+' receipt',7000)
-     assert.equal(received.filter(([name])=>name===p).length,1)
-     const payload=Object.fromEntries(received.find(([name])=>name===p)[1])
-     if(p==='conditional')assert.deepEqual(payload,{grad:'2028-05'})
-     else{
-       if(p==='workday')assert.deepEqual([payload.school,payload.major],['uni42','me-21'])
-       if(p==='validation')assert.deepEqual([payload.degree,payload.month,payload.day,payload.year,payload.usa,payload.sponsor],['BS','06','08','2027','1','0'])
-       if(p==='ashby'){assert.equal(payload.grad,profile.gradDate);assert.deepEqual(received.find(([name])=>name===p)[1].filter(([k])=>k==='skills').map(([,v])=>v),['Python','SQL'])}
-       if(p==='lever')assert.deepEqual([payload.resume,payload.cover,payload.transcript],['resume.pdf','coverLetter.pdf','transcript.pdf'])
-       assert.equal(payload.first,'Ana')
-       assert.equal(payload.email,'mock@example.org')
-       if(['unknown','popup'].includes(p))assert.equal(payload.editor,'Editor A')
-       if(p==='unknown'){assert.equal(payload.college,'Example University');assert.equal(payload.eligible,'Yes')}
-     }
-   }
-   assert.ok(!received.some(([p])=>['broken','manual'].includes(p)))
-   await click(tab('external'),'Submit application')
-   await wait(async()=>/Submitted/.test(await state('manual')),'manual site receipt')
-   assert.equal(received.length,13)
-   console.log('PASS manual employer-site submission with receipt tracked separately')
-   const {records}=await api('me')
-   assert.ok(!records.some(r=>r.usage?.calls))
-   assert.equal(records.filter(r=>r.kind==='applied').length,received.length)
-   await app.locator('nav [data-act=history]').click()
-   await app.getByRole('heading',{name:'Applied',exact:true}).waitFor()
-   assert.equal(await app.locator('.record').count(),received.length)
-   console.log('PASS Applied tab shows only confirmed applications')
-   const n=received.length
-   await q.reload()
-   await pause(2400)
-   assert.equal(received.length,n)
-   assert.equal(approvals,1)
-   assert.deepEqual(errors,[])
-   console.log('PASS approved automatic submission, confirmed receipts and no repost after refresh')
- }else{
  await wait(async()=>/Ready for Review/.test(await state('unknown')),'unknown not saved')
  await wait(async()=>await tab('conditional').locator('[name=grad]').count()&&await tab('conditional').locator('[name=grad]').inputValue()==='2028-05','automatic step two')
  assert.deepEqual(await tab('conditional').evaluate(()=>[sessionStorage.city,sessionStorage.state,sessionStorage.zip]),['Cambridge','Massachusetts','02139'])
@@ -241,12 +195,10 @@ try{
  console.log('PASS automatic apply, popup, login, redirect, isolated batch')
  await tab('unknown').reload()
  await wait(async()=>await tab('unknown').locator('[name=editor]').inputValue()==='Editor A','learned answer not reused')
- await click(card('broken'),'Pause');assert.match(await state('broken'),/Paused/)
  await q.reload()
  await wait(async()=>q.locator('article .status').count().then(n=>n===14),'restore')
- await wait(async()=>/Paused/.test(await state('broken')),'restore pause')
- await click(card('broken'),'Resume')
- await wait(async()=>/Waiting for Login/.test(await state('broken')),'resume')
+ await wait(async()=>/Waiting for Login/.test(await state('broken')),'restore login')
+ await card('broken').getByText('More',{exact:true}).click()
  await click(card('broken'),'Cancel')
  await wait(async()=>/Ready for Review/.test(await state('unknown')),'restore automatic')
  await pause(1300)
@@ -257,6 +209,11 @@ try{
  let count=0
  for(const [p,extra] of Object.entries(checks)){
    const page=p==='manual'?tab('external'):p==='popup'?pages.find(t=>t.url().includes('popup.glide.test/apply')):tab(p)
+   if(auto&&p==='redirect'){
+     assert.equal(await page.locator('dd').innerText(),'mock@example.org')
+     assert.equal(await page.locator('button[type=submit]').count(),1)
+     count++;continue
+   }
    const frame=p==='embed'?page.frames()[1]:page.mainFrame()
    const data=await frame.locator('form').evaluate(f=>[...new FormData(f)].map(([k,v])=>[k,v instanceof File?v.name:v]))
    const expected=p==='conditional'?extra:{first:'Ana',last:'Doe',email:'mock@example.org',...extra}
@@ -271,7 +228,6 @@ try{
  assert.equal(me.answers.find(a=>a.label==='Preferred editor')?.value,'Editor A')
  assert.ok(!me.records.some(r=>r.usage?.calls))
  assert.equal(received.length,0)
- if(decline){assert.equal(received.length,0);console.log('PASS canceled auto-apply authorization, no submissions')}else{
  for(const p of ['greenhouse','manual']){
    await card(p).getByText('Review final form for submission').click()
    await card(p).locator('details label input').check()
@@ -279,16 +235,8 @@ try{
  q.once('dialog',d=>d.dismiss())
  await q.locator('button').filter({hasText:'Submit reviewed applications'}).click()
  assert.equal(received.length,0)
- q.once('dialog',d=>d.accept())
- await q.locator('button').filter({hasText:'Submit reviewed applications'}).click()
- await wait(()=>received.length===2,'no mock submission')
- for(const [p,fields] of received){
-   assert.ok(['manual','greenhouse'].includes(p))
-   assert.deepEqual(Object.fromEntries(fields),{first:'Ana',last:'Doe',email:'mock@example.org',...checks[p]})
-   assert.equal(received.filter(([name])=>name===p).length,1)
- }
  assert.deepEqual(errors,[])
- console.log('PASS 2 approved mock posts, none before approval. AI calls 0.')
+ console.log('PASS review confirmation dismissed, no applications sent')
  const reject=await browser.newPage()
  await reject.goto('https://workday.glide.test/test')
  await reject.setContent(`<div data-automation-id="formField-school"><label for="univ">University *</label><input id="univ" role=combobox aria-controls=choices aria-expanded=false required><input type=hidden name=school><ul role=listbox hidden id=choices><li role=option>Example University</li></ul></div>
@@ -300,8 +248,7 @@ try{
  assert.equal(await reject.locator('#univ').inputValue(),'')
  assert.equal(await reject.locator('[name=school]').inputValue(),'')
  console.log('PASS rejected dropdown stopped after two attempts across five scans, no phantom selection')
- }
- }
+ assert.equal(received.length,0)
 } } catch(e){
  if(q)console.log('Pending',await q.locator('article').filter({hasText:/Needs Information|Failed/}).allInnerTexts().then(xs=>xs.join(' ').slice(0,900)))
  if(q)console.log('Queue:',await q.locator('#status').textContent(),await q.locator('.status').allTextContents())

@@ -1,6 +1,6 @@
 import {intent,sensitive} from './intent.js'
 import {equivalent} from './options.js'
-import {extraFields,perEmployer,documents} from './profile.js'
+import {extraFields,perEmployer,documents,mappingKeys} from './profile.js'
 import {meaning,near,dateValue} from './meaning.js'
 import {choice} from './choices.js'
 export {choice}
@@ -93,12 +93,27 @@ function alias(label){
 }
 export const bankKey=s=>alias(s)?'field:'+alias(s):'question:'+clean(s)
 export const specific=s=>/\b(our|us here|this|here|your interest|our company|interested in working|motivates you|recruiter|at our|relationship with|employed by|your connection|about us|why|previously|conflict|referral|referred|sponsor\w*|worked (at|for)|apply|applying|applied|position|opportunity|this country|the country|the role|relocate to|join|agreement\w*|non-compete)\b/i.test(s)&&!alias(s)
+// Sponsorship timing is separate from authorization and residency. Require a US question
+// or a single US listing location, and never treat a profile address as a work country.
+function sponsorshipField(label,location=''){
+ const q=label.replace(/\bu\.?s\.?(?:a\.?)?(?=\s|$)/g,'united states').replace(/[,()]/g,' ').replace(/\s+/g,' ').trim()
+ if(!q.includes('sponsorship'))return
+ const explicit=/\bunited states\b/.test(q)
+ if(!explicit&&!/^(?:[\w .'-]+,\s*){0,2}(?:united states(?: of america)?|u\.?s\.?(?:a\.?)?)$/i.test(location.trim()))return
+ const prompt=q.replace(/ (?:to (?:continue )?work(?:ing)? )?in (?:the )?united states(?: of america)?(?= |$)/,'').replace('united states visa','visa')
+ const m=prompt.match(/^(?:will|do|would) you (now or in the future |currently or in the future |in the future |currently |ever )?(?:need|require) (?:an? )?(?:(?:work|employment|immigration|employer|visa) )*sponsorship(?: for (?:an? )?(?:employment |work )?visa(?: status)?)?(?: (now or in the future|in the future|now|currently|at any point in the future))?$/)
+ if(!m||m[1]&&m[2])return
+ const timing=(m[1]||m[2]||'').trim()
+ if(/or in the future|ever/.test(timing))return 'sponsorship'
+ if(/in the future/.test(timing))return 'sponsorFuture'
+ if(/^(now|currently)$/.test(timing))return 'sponsorNow'
+}
 export function fieldInfo(f,p){
  const label=clean(f.label)
  const semantic=meaning(label,f.context)
  const detail=intent({...f,section:f.section||f.context},p,semantic.reverse)
  const blocked=/\b(reference|referee|emergency contact|parent|guardian|supervisor|referrer)\b/i.test(f.context||'')
- let name=blocked?undefined:detail.group?detail.key:alias(label)||semantic.name||detail.key||near(label,aliases)
+ let name=blocked?undefined:detail.group?detail.key:alias(label)||semantic.name||sponsorshipField(label,f.jobLocation)||detail.key||near(label,aliases)
  if(detail.key==='conditionalGraduation'||detail.key==='conditionalDegree')name=detail.key
  if(name==='undergraduateTranscript')name=p.transcriptLevel==='Undergraduate'?'transcript':undefined
  if(name==='country'&&/phone/i.test(f.context||''))name='phoneCountry'
@@ -115,6 +130,7 @@ export function resolve(f,p,answers,id,company=''){
  const key=name&&!reverse?'field:'+name:bankKey(label),localOnly=!!group||perEmployer.has(name)||specific(label)||(!name&&company.length>2&&label.includes(company.toLowerCase()))
  const candidates=(group?[]:answers).filter(a=>{
    if(clean(a.label)===label||bankKey(a.label)===key)return true
+   if(name&&!reverse&&mappingKeys.includes(name)&&!a.mapping&&fieldInfo({label:a.label},p).name===name)return true
    const candidate=meaning(clean(a.label))
    return name&&candidate.name===name&&!!candidate.reverse===!!reverse
  })
@@ -143,6 +159,20 @@ export function resolve(f,p,answers,id,company=''){
  if(name==='gradDate'&&f.type==='lookup'&&!f.choices?.length&&!f.ordinal&&p.term&&profile)profile=p.term+' '+profile.slice(0,4)
  if(name==='gpa'&&/undergraduate/i.test(label)&&!/^(?:ba|bs|bsc|bachelor)/i.test((p.degree||'').replaceAll('.','')))profile=''
 
+ let derived=''
+ if(!profile&&!stored&&['sponsorship','sponsorNow','sponsorFuture'].includes(name)){
+   const citizenship=clean(p.citizenship||'').replaceAll('.','')
+   const priorCitizenship=answers.filter(a=>!a.scope&&/^are you (?:a |an )?(?:us|united states) citizen$/.test(clean(a.label).replaceAll('.','')))
+   const confirmed=priorCitizenship.length>0&&priorCitizenship.every(a=>a.value==='Yes')
+   const citizen=/^(?:us|usa|united states(?: of america)?|us citizen|united states citizen|american)$/.test(citizenship)
+   const yes=[p.sponsorship,p.sponsorNow,p.sponsorFuture].includes('Yes')
+   if(name==='sponsorship'&&[p.sponsorNow,p.sponsorFuture].includes('Yes'))profile='Yes'
+   else if(!yes&&(p.sponsorship==='No'||p.sponsorNow==='No'&&p.sponsorFuture==='No'))profile='No'
+   if(profile)derived='Saved US sponsorship answers'
+   else if((citizen||!citizenship&&confirmed)&&!yes&&!p.visa&&!/canada|india|mexico|uk\b|other countr|except|without|non.us|outside|not |must |only |select yes|select no/i.test([f.hint,f.context].join(' '))){
+     profile='No';derived='US citizenship'
+   }
+ }
  if(name==='currentLocation'&&!profile&&p.city&&p.state)profile=p.city+', '+p.state
  if(name==='full'&&p.legalName)profile=p.legalName
  if(name==='year'&&!profile)profile=p.gradDate?.slice(0,4)
@@ -161,7 +191,7 @@ export function resolve(f,p,answers,id,company=''){
    return choice(formatted,f.choices,name)||equivalent(name==='gradDate'?'graduation':name,value,f.choices,p,label)
  }
  if(!profile&&name==='gradDate'&&stored&&!/^\d{4}-\d\d-\d\d$/.test(stored)&&!exact.length)return {...f,value:'',source:'Needs your answer'}
- let value=select(profile),source=mapped?'Learned mapping':'Profile'
+ let value=select(profile),source=mapped?'Learned mapping':derived||'Profile'
  if(!file&&!mapped&&!group&&(!value||scoped.length||exact.some(a=>a.correct))&&(scoped.length||!profile||exact.length)){
    value=select(stored)
    source=scoped.length?'This job':'Answer library'

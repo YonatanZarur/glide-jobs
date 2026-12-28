@@ -222,7 +222,7 @@ export function search(f={},state={}){
   }
   const terms=new Set(examples.flatMap(r=>words(r.title)))
   const themes=families.filter(p=>examples.some(r=>p.test(r.title)))
-  const applied=new Set(records.filter(r=>r.kind==='applied').map(r=>r.id))
+  const applied=new Set(records.filter(r=>r.kind==='applied'||r.queued).map(r=>r.id))
   const candidates=[]
   for(const j of jobs.values()){
     if(Number(f.days)>0&&!(Date.parse(j.posted)>=Date.now()-86400000*Number(f.days)))continue

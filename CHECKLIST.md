@@ -7,3 +7,4 @@
 - [x] 1.5.0 automatic Apply, step navigation, batch approval and receipt checks. 24 regression tests and 59 mock values passed. 12 automatic receipts, one changed destination held, one verification challenge paused. Live employer pages inspected only.
 - [x] 1.6.0 refreshed sources, company and location ranking, Applied tab and dropdown commit checks. 25 regression tests, 60 mock values and 13 confirmed mock receipts. AMD feed timed out.
 - [x] 1.7.0 local matching and manual Apply queue. 30 regressions and all browser modes passed, including a 41-job mock batch, cold restart and saved mappings. See PROGRESS.md for live scan limits and matching coverage.
+- [x] 1.8.0 search separation, manual step tracking, hidden résumé uploads, optional login, review-only queue and saved basic answers. 32 Node tests, 64 + 10 simulated applications and three 14-site runs passed. No applications sent.

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.7.0",
-  "description": "Open and fill selected applications. Review individually or approve automatic submission for one batch.",
+  "version": "1.8.0",
+  "description": "Open and fill selected applications. Track steps and review each form before sending.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Fill saved answers on this application"

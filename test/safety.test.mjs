@@ -81,3 +81,35 @@ test('long choices cannot swap authorization, sponsorship or time frames',async(
  assert.equal(await value('Are you unable to relocate?'),'')
  assert.equal(resolve({label:'Will you be enrolled in a university?',required:true},{...p,enrolled:'Yes'},[],'a').value,'')
 })
+test('derive US sponsorship only from a US job and unambiguous saved facts',()=>{
+ const ask=(label,p,jobLocation='',extra={})=>resolve({label,jobLocation,required:true,...extra},p,[],'job').value
+ const citizen={citizenship:'United States'}
+ for(const prompt of ['Will you in the future need sponsorship?','Will you need visa sponsorship in the future?','Do you now or in the future require sponsorship for employment visa status?','Will you require sponsorship now or in the future?']){
+   assert.equal(ask(prompt,citizen,'Boston, MA, United States'),'No',prompt)
+   assert.equal(ask(prompt,citizen,'Toronto, Canada'),'')
+   assert.equal(ask(prompt,citizen),'')
+   assert.equal(ask(prompt,{country:'United States',authorized:'Yes'},'United States'),'')
+ }
+ const q='Will you need sponsorship in the future in the United States?'
+ assert.equal(ask(q,citizen),'No')
+ assert.equal(ask(q,{citizenship:'US',sponsorFuture:'Yes'}),'Yes')
+ assert.equal(ask(q,{citizenship:'USA',visa:'F-1'}),'')
+ assert.equal(ask(q,{sponsorship:'No'}),'No')
+ assert.equal(ask(q,{sponsorship:'Yes'}),'')
+ assert.equal(ask(q,citizen,'',{hint:'This is for Canada'}),'')
+ assert.equal(ask('Will you in the future need sponsorship in the UK?',citizen,'United States'),'')
+ assert.equal(ask('Will you not need visa sponsorship in the future?',citizen,'United States'),'')
+ assert.equal(ask('Are you eligible to work without sponsorship?',citizen,'United States'),'')
+ assert.equal(ask('Will you need sponsorship now or in the future?',{sponsorNow:'No',sponsorFuture:'Yes'},'USA'),'Yes')
+})
+
+test('previous answers supply citizenship only when confirmed, reusable and consistent',()=>{
+ const f={label:'Will you in the future need sponsorship?',jobLocation:'United States',required:true}
+ const saved={label:'Are you a U.S. citizen?',value:'Yes'}
+ const ask=(answers,p={})=>resolve(f,p,answers,'a').value
+ assert.equal(ask([saved]),'No')
+ assert.equal(ask([{...saved,scope:'another-job'}]),'')
+ assert.equal(ask([saved],{citizenship:'Canada'}),'')
+ assert.equal(ask([saved,{...saved,value:'No'}]),'')
+ assert.equal(ask([{label:'Are you a US citizen or permanent resident?',value:'Yes'}]),'')
+})

@@ -1,47 +1,108 @@
-// A bounded observer for a single tracked document. Sends transitions, never answers.
-export function observeApplication(channel){
- const visible=e=>e.getBoundingClientRect().width>0&&e.checkVisibility({visibilityProperty:true,opacityProperty:true})
- function inspect(){
-   const login=[...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]')].some(n=>visible(n)&&n.getBoundingClientRect().height>0&&!n.closest('.grecaptcha-badge'))
+// Runs in the extension's isolated world. Share the same gate with scan and navigation.
+export function observeApplication(channel,learnBasics=false){
+ if(!document.documentElement)return {installed:false}
+ const visible=e=>!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getBoundingClientRect().width>0&&e.checkVisibility({visibilityProperty:true,opacityProperty:true})
+ const auth='input[type=password],input[autocomplete=one-time-code]'
+ const excluded='nav,footer,[role=search],form[action*="newsletter" i],form[action*="subscribe" i]'
+ const applicant='input:not([type=hidden],[type=search],[type=password],[autocomplete=one-time-code],[type=submit],[type=button]),textarea,select,[role=combobox],button[data-automation-id=selectWidget],[role=group][aria-label] button'
+ function gate(){
    const roots=[document]
-   for(const root of roots)for(const el of root.querySelectorAll('*'))if(el.shadowRoot)roots.push(el.shadowRoot)
-   const controls=roots.flatMap(root=>[...root.querySelectorAll('input[role=combobox],input[data-automation-id=searchBox],input:not([type=hidden],[type=search],[type=password],[type=submit],[type=button]),textarea,select,[role=combobox],button[data-automation-id=selectWidget],[role=group][aria-label] button')]).filter(e=>visible(e)&&!e.closest('nav,footer,[role=search],form[role=search],form[action*="newsletter" i],form[action*="subscribe" i]'))
-   const frame=[...document.querySelectorAll('iframe')].some(e=>visible(e)&&e.contentDocument?.querySelector('input,select,textarea'))
-   const resume=/required\s*resume[\s\ue000-\uf8ff]*none submitted/i.test(document.body.innerText)
-   const apply=[...document.querySelectorAll('button,a,[role=button],input[type=button]')].some(e=>visible(e)&&/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test((e.innerText||e.value||e.getAttribute('aria-label')||'').trim()))
-   const review=[...document.querySelectorAll('h1,h2,[aria-current=step]')].some(e=>visible(e)&&/^review(?: your)? application$/i.test((e.innerText||e.value||e.getAttribute('aria-label')||'').trim()))
-   const step=document.querySelector('[aria-current=step],h2,h1')?.innerText?.slice(0,150)
-   const ready=!login&&(frame||resume||controls.length>0&&(!apply||controls.length>1||controls[0].closest('form[action*="apply"]')))
-   const invalid=[...document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback')].some(e=>visible(e)&&e.innerText.trim())
-   const signature=[invalid,location.href,step,review,login,frame,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
-   return {review,step,ready:!!ready,login,signature:JSON.stringify(signature)}
+   for(const root of roots){
+     for(const el of root.querySelectorAll('*')){
+       if(el.shadowRoot)roots.push(el.shadowRoot)
+       if(el.tagName==='IFRAME'&&visible(el)&&el.contentDocument?.body)roots.push(el.contentDocument)
+     }
+   }
+   const all=selector=>roots.flatMap(root=>[...root.querySelectorAll(selector)])
+   const active=n=>visible(n)&&!n.disabled&&n.getBoundingClientRect().height>0
+   const challenge=all('iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]').some(n=>active(n)&&
+     !n.closest('.grecaptcha-badge,[data-size="invisible"]')&&!n.matches('button,input')&&
+     (n.matches('iframe,.g-recaptcha')||/verify|verification|captcha|robot|human/i.test(n.innerText)))
+   const credentials=all(auth).filter(n=>active(n)&&!(n.type==='password'&&!n.required&&n.getAttribute('aria-required')!=='true'&&
+     /optional/i.test([n.labels?.[0]?.innerText,n.getAttribute('aria-label')].join(' '))&&
+     n.form?.querySelector('input[type=file],input[autocomplete=given-name],input[autocomplete=family-name]')))
+   const scopes=credentials.map(n=>n.form||n.closest('[role=dialog],aside,section,[role=form]')||n.parentElement)
+   const account=e=>scopes.some(box=>box?.contains(e))
+   const controls=all(applicant).filter(e=>!e.closest(excluded)&&!e.disabled&&
+     (visible(e)||e.type==='file'&&visible(e.parentElement)))
+   const application=controls.filter(e=>!account(e))
+   const optional=credentials.length&&application.length&&scopes.every((box,i)=>
+     !credentials[i].closest('dialog[open],[aria-modal=true]')&&box?.tagName!=='BODY'&&
+     !box?.querySelector('input[type=file],input[autocomplete=given-name],input[autocomplete=family-name]'))
+   const login=challenge||!!credentials.length&&!optional
+   return {roots,controls:optional?application:controls,login,challenge,skip:e=>!!optional&&account(e)}
  }
+ globalThis.__glideGate=gate
+ if(!channel)return {installed:true}
+ function inspect(){
+   const {roots,controls,login,challenge}=gate()
+   const resume=/required\s*resume[\s\ue000-\uf8ff]*none submitted/i.test(document.body.innerText)
+   const apply=[...document.querySelectorAll('button,a,[role=button],input[type=button]')].some(e=>visible(e)&&isApply(label(e)))
+   const review=[...document.querySelectorAll('h1,h2,[aria-current=step]')].some(e=>visible(e)&&/^review(?: your)? application$/i.test(label(e)))
+   const step=document.querySelector('[aria-current=step],h2,h1')?.innerText?.slice(0,150)
+   const ready=!login&&(resume||controls.length>0&&(!apply||controls.length>1||controls[0].closest('form[action*="apply"]')))
+   const invalid=[...document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback')].some(e=>visible(e)&&e.innerText.trim())
+   const signature=[invalid,location.href,step,review,login,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.required,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.placeholder,n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
+   return {roots,controls,review,step,ready:!!ready,login,challenge,signature:JSON.stringify(signature)}
+ }
+ const label=e=>(e.innerText||e.value||e.getAttribute('aria-label')||'').trim()
+ const isApply=s=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test(s)
  globalThis.__glideWatch?.()
- let old=inspect(),timer
- const emit=(kind,destination)=>chrome.runtime.sendMessage({kind,channel,destination}).catch(()=>{})
- const observe=new MutationObserver(()=>{
+ let old=inspect(),timer,edits,follow
+ const emit=(kind,destination,answer)=>chrome.runtime.sendMessage({kind,channel,destination,answer}).catch(()=>{})
+ function rescan(){
    clearTimeout(timer)
    timer=setTimeout(()=>{
      const current=inspect()
-     if(old.signature!==current.signature){old=current;emit('changed')}
-   },420)
- })
- observe.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','style','class']})
+     if(old.signature!==current.signature||current.controls.some((node,i)=>node!==old.controls[i])){
+       old=current;emit('changed')
+     }
+   },240)
+ }
+ const observer=new MutationObserver(rescan)
+ const roots=old.roots
+ for(const root of roots){
+   observer.observe(root,{childList:true,subtree:true,attributes:true,characterData:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','aria-label','style','class']})
+   root.addEventListener('click',click,true)
+   root.addEventListener('change',edited,true)
+   root.addEventListener('load',rescan,true)
+ }
  function click(e){
-   const b=e.target.closest('button,a,[role=button],input[type=submit]')
-   if(e.isTrusted&&b&&/^submit (?:my )?application$/i.test((b.innerText||b.value||b.getAttribute('aria-label')||'').trim())&&!b.disabled)emit('submittedOnSite')
-   if(e.isTrusted&&b&&/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test((b.innerText||b.value||b.getAttribute('aria-label')||'').trim()))emit('apply',b.href?new URL(b.href).origin:null)
+   const b=e.target.closest?.('button,a,[role=button],input[type=submit],input[type=button],[role=tab]')
+   if(!e.isTrusted||!b||b.disabled)return
+   const text=label(b)
+   if(/^submit (?:my )?application$/i.test(text)){
+     if(b.form&&b.form.querySelector(':invalid'))return rescan()
+     return emit('submittedOnSite')
+   }
+   if(isApply(text))return emit('apply',b.href?new URL(b.href).origin:null)
+   if(b.matches('[role=tab]')||/^(?:next|continue|proceed|save (?:and|&) continue|review|go to next|move (?:on|forward)|advance|back)\b/i.test(text)){
+     emit('stepClick',b.href?new URL(b.href).origin:location.origin)
+     clearTimeout(follow)
+     follow=setTimeout(()=>emit('changed'),800)
+   }
  }
- let edits
  function edited(e){
-   if(!e.isTrusted||!e.target.matches('input,select,textarea,[role=combobox]'))return
+   const n=e.target
+   if(!e.isTrusted||!n.matches?.('input,select,textarea,[role=combobox]'))return
+   // Only a trusted, committed change to a previously scanned basic field can be saved.
+   const field=learnBasics&&globalThis.__glideBasics?.get(n)
+   if(field&&n.validity.valid&&n.value&&visible(n)&&!n.matches(auth)){
+     const value=n.type==='select-one'?n.selectedOptions[0]?.text:n.value
+     if(value?.trim())emit('basic',null,{...field,value:value.trim().slice(0,300)})
+   }
    clearTimeout(edits)
-   edits=setTimeout(()=>emit('changed'),650)
+   edits=setTimeout(()=>emit('changed'),350)
  }
- document.addEventListener('change',edited,true)
- document.addEventListener('click',click,true)
  const expiry=setTimeout(()=>stop(),60*60*1000)
- function stop(){document.removeEventListener('change',edited,true);clearTimeout(edits);observe.disconnect();clearTimeout(timer);clearTimeout(expiry);document.removeEventListener('click',click,true)}
+ function stop(){
+   clearTimeout(edits);clearTimeout(follow);observer.disconnect();clearTimeout(timer);clearTimeout(expiry)
+   for(const root of roots){
+     root.removeEventListener('change',edited,true)
+     root.removeEventListener('click',click,true)
+     root.removeEventListener('load',rescan,true)
+   }
+ }
  globalThis.__glideWatch=stop
- return {review:old.review,step:old.step,ready:old.ready,login:old.login}
+ return {review:old.review,step:old.step,ready:old.ready,login:old.login,challenge:old.challenge}
 }

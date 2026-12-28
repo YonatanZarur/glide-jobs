@@ -2,6 +2,7 @@
 import {createRequire} from 'node:module'
 import {jobs,loadCache} from '../jobs.mjs'
 import {applicationURL} from '../extension/engine.js'
+import {observeApplication} from '../extension/watch.js'
 import {inspectForm} from '../extension/form.js'
 const {chromium}=createRequire(import.meta.url)(process.env.GLIDE_PLAYWRIGHT||'playwright')
 loadCache()
@@ -25,6 +26,7 @@ try{
          const href=await p.locator('a[href]').evaluateAll(links=>links.find(a=>/^(i.m interested|apply now|apply)$/i.test(a.innerText.trim()))?.href)
          if(href&&/^https:\/\/(jobs|apply|careers)\.smartrecruiters\.com\//.test(href)){await p.goto(href,{waitUntil:'domcontentloaded',timeout:12000});await p.waitForTimeout(1800)}
        }
+       await p.evaluate(observeApplication,null)
        const summary=await p.evaluate('('+inspectForm.toString()+')(location.href,null,null,{quick:true})')
        console.log(u.host,summary.error||[summary.fields.length,summary.fields.filter(f=>f.required).length,summary.fields.filter(f=>f.manual).length,summary.fields.map(f=>f.type+' '+f.label.slice(0,85))])
        if(summary.fields?.length)console.log(u.host,await p.locator('form').evaluateAll(fs=>fs.map(f=>[f.method,f.noValidate,[...f.querySelectorAll('button,input[type=submit]')].filter(e=>e.type==='submit').map(b=>[b.innerText||b.value,b.type]),f.querySelectorAll('iframe,[data-sitekey]').length])))

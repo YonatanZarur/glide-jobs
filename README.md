@@ -1,6 +1,6 @@
 # Glide
 
-Glide is a local job search and application assistant. Explore live employer postings, save an encrypted profile, and fill known answers on supported forms. In the application queue, compatible final forms can be submitted together after individual review or explicit batch approval.
+Glide is a local job search and application assistant. Explore live employer postings, save an encrypted profile, and fill known answers on supported forms. Both queue modes stop for review. Compatible forms can be sent together after you review each one and confirm the final list.
 
 ## Run locally
 
@@ -31,11 +31,14 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 
 ## Multiple applications
 
-1. In **Find jobs** or **Suggested**, select roles individually or use **Select All**. Choose 1–10 concurrent jobs and the documents to attach. Sites can collect data when a field changes.
-2. Choose **Autofill**. Allow Chrome access to the selected sites. Keep the signed-in Glide tab and application queue open. Click **Apply** on job descriptions when prompted. Glide follows the form into a new tab or redirect. A new domain may need another permission or a check of the destination.
-3. Handle login or verification on the employer page. Use **Link to a profile field** or save an answer in the queue to resolve the same question elsewhere. Review employer-specific answers separately. Use **Autofill Current Tab** only after checking the destination.
-4. Review before sending. Use **Pause**, **Resume**, **Retry** or **Cancel** per job. After restarting, sign back in and choose **My jobs → Reopen last batch**. This uses review mode without new attachments. Missing tabs may reopen at the listing. Check uploaded documents and steps again. Expired listings may be unavailable.
-5. **Open Apply for me** enables supported automatic Apply clicks. The separate **Auto-apply** action can submit compatible final forms after explicit batch approval. Use **Stop automatic submission** to revoke outstanding approvals. Reloading the queue revokes them. Check uncertain receipts directly with the employer. Removing a record deletes its job-specific answers.
+1. Choose roles in **Find jobs** or **Suggested**. Set concurrency and check attachments. A saved résumé is selected by default for a new batch. Clear the checkbox to disable it. Other documents require selection. Sites can collect data as soon as fields change.
+2. Choose **Autofill** to click Apply yourself or **Auto-apply** to let Glide open supported Apply links. Selected roles move out of search and into **My jobs → In progress**. Keep Glide signed in and the separate queue open. Chrome may request access to a new employer domain.
+3. Use **Show only jobs that need me**. Sign in or complete verification on the employer site when necessary. Glide watches for new fields, tabs and steps. If progress stalls, check the destination and choose **Continue filling**. **More** contains cancellation and manual receipt confirmation.
+4. With **Remember basic details I enter on forms** enabled, Glide saves committed edits to recognized basic fields such as minor or preferred name in your local answer library. It skips credentials, verification codes, sensitive questions, existing profile values and unrestricted free text. You can disable learning before opening a batch. Chrome remembers both the résumé and learning switches on this browser. Use the queue to explicitly save other answers or link a question to a profile field. Edit or remove saved answers in My profile.
+5. **Review before sending.** Starting a batch never authorizes submission. On compatible final forms, check each reviewed application, choose **Submit reviewed applications** and confirm the list. Otherwise submit directly on site. Check uncertain receipts with the employer. Removing a job also removes its job-specific answers and returns an available listing to search.
+6. After restarting, choose **My jobs → Reopen last batch**. This reopens available roles in review mode without new automatic attachments or site learning. Missing tabs may reopen at the posting. Verify previous steps and files on site.
+
+For a clearly US-specific work visa question, Glide can use an explicit US citizenship answer to supply No when sponsorship details are blank and consistent. A generic question needs a clear US work location in the listing. Your home address alone does not establish the country of work. Review eligibility answers before sending.
 
 ## Scope and limitations
 
@@ -66,7 +69,6 @@ node --test
 npm run e2e
 node qa/browser.mjs
 GLIDE_AUTO=1 node qa/browser.mjs
-GLIDE_DECLINE=1 node qa/browser.mjs
 GLIDE_CHECK_PERMISSIONS=1 node qa/browser.mjs
 ```
 

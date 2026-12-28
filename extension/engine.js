@@ -1,3 +1,4 @@
+import {observeApplication} from './watch.js'
 import {lookupOptions} from './choices.js'
 import {documents,mappingKeys} from './profile.js'
 import {resolve,fieldInfo} from './answers.js'
@@ -72,8 +73,9 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
  const url=tab.url
  const active=()=>{if(!guard())throw Error('Paused')}
  const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
- let context
+ let context,attachments=[]
  const scan=async quick=>{
+   if(!job&&!context)await run(tab,observeApplication,null)
    context??=await call('me',{})
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
    if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
@@ -93,7 +95,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    const profile={...state.profile}
    for(const k of documents)if(profile[k])profile[k]={name:profile[k]}
    const fields=request.fields.map(f=>({
-     ...f,required:profile.scope==='all'||f.required,
+     ...f,required:profile.scope==='all'||f.required||f.type==='file'&&attachments.includes(fieldInfo(f,profile).name),
      label:f.type==='file'&&fieldInfo(f,profile).name==='resume'?'Resume':f.label
    }))
    const result=await call('prepare',{...request,fields,account:email,...extra})
@@ -103,7 +105,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    context=fresh
    result.plan=request.fields.map((f,index)=>{
      const remote=result.plan.find(r=>r.index===index)
-     const local=resolve({...f,index},profile,fresh.answers,result.record.id,result.record.company)
+     const local=resolve({...fields[index],jobLocation:job?.location,index},profile,fresh.answers,result.record.id,result.record.company)
      if(!local||local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
      const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
@@ -148,6 +150,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null
+   attachments=Array.isArray(attach)?attach:attach?['resume']:[]
    const identity=f=>[f.context,f.label,f.ordinal,f.part].filter(Boolean).join(' · ')
    const filled=[],attempted=new Map(),failures=new Map()
    let request,result

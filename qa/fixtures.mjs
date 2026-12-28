@@ -21,6 +21,7 @@ const script=body=>'<script>'+body+'</script>'
 const apply=html=>'<h1>Apply for internship</h1><form id="app">'+html+button+'</form>'
 const step=(text,next)=>`<form id="app">${text}<button type="button" id="more">Save and Continue</button></form>`+script('more.onclick=()=>setTimeout(()=>app.innerHTML='+JSON.stringify(next+button)+',170)')
 const entry='<h1>Internship</h1>'
+const manualStep=content=>apply(input('First name')+'<button type=button role=tab onclick="this.form.innerHTML=document.querySelector(&quot;template&quot;).innerHTML">Education</button>')+'<template>'+content+button+'</template>'
 export const fixtures=[
  apply(input('Given name')),apply(input('Family name')),apply(combo()),apply(radio),
  apply('<label>Degree<select id="answer" required><option value="">Choose</option><option value="b">BSc</option></select></label>'),
@@ -53,10 +54,50 @@ export const fixtures=[
  apply('<input aria-labelledby="title" id="answer" required><span id=title>University</span>'),
  apply(input('First name')+'<button type="button" aria-label="Submit application" onclick="window.sent=true">Continue</button>'),
  apply('<input type="date" required id="answer" aria-label="Enrollment date">'),
- ...['react','vue','angular'].map(framework=>apply('<app-root id="target" data-framework="'+framework+'"></app-root><script src="/components.js"></script>'))
+ ...['react','vue','angular'].map(framework=>apply('<app-root id="target" data-framework="'+framework+'"></app-root><script src="/components.js"></script>')),
+ // 42–45. Optional login, passive CAPTCHA button, and real gates.
+ '<aside><form><label>Email<input id=signin type=email required></label><input type=password><button>Sign in</button></form></aside>'+apply(email),
+ apply(school+'<button type=button data-sitekey="invisible">Verify later</button>'),
+ '<form><label>Email<input type=email required id=answer></label><input type=password required></form>',
+ '<dialog open aria-modal=true><input autocomplete=one-time-code></dialog>'+apply(email),
+ // 46–51. Actual file controls and deliberate negative examples.
+ apply('<div><h3>Upload your résumé (PDF)</h3><button type=button>Browse</button><input hidden required type=file accept=".pdf" id=answer></div>'),
+ apply('<div data-automation-id="file-upload-drop-zone"><label>Curriculum Vitae</label>Drag and drop here<input style="display:none" type=file id=answer></div>'),
+ apply('<div><button type=button>Choose file</button><input hidden type=file name="candidate_resume" id=answer></div>'),
+ apply('<label>Upload resume or cover letter<input type=file required id=answer></label>'),
+ apply('<label>CV<input required type=file accept=".docx" id=answer></label>'),
+ apply('<label>Upload a current copy of your CV<input type=file id=answer onchange="window.registered=this.files[0].size"></label>'),
+ // 52–55. Live SPA transition, child tab, route change, and shadow DOM.
+ manualStep(school),
+ apply(input('First name')+'<a target="_blank" rel="noopener" href="/apply/53">Next section</a>'),
+ apply(input('First name')+'<button role=tab type=button onclick="history.pushState({},document.title,location.pathname+\'/step/2\');this.form.innerHTML=document.querySelector(&quot;template&quot;).innerHTML">Contact</button>')+'<template>'+email+button+'</template>',
+ '<div id=host></div>'+script('host.attachShadow({mode:"open"}).innerHTML='+JSON.stringify(manualStep(school).replace('document.querySelector','this.getRootNode().querySelector'))),
+ // 56–60. Trusted on-site learning, timing and location.
+ apply(input('Minor')),apply(input('Minor')),
+ apply(input('Will you in the future need sponsorship?')),
+ apply(input('Will you require sponsorship now or in the future?')),
+ apply(input('Will you need sponsorship in the future in Canada?')),
+ // 61–64. Distinct parser and attachment, detached required marker and inline account creation.
+ '<section>Autofill from resume <button>Upload file</button><input hidden type=file id=parser></section>'+apply('<label>Resume<input type=file id=answer required></label>'),
+ apply('<div><span>Resume/CV*</span><div><div><div><label>Attach<input type=file id=resume hidden></label></div></div></div></div>'),
+ apply('<label>Create password (optional)<input type=password></label>'+input('Given name','autocomplete=given-name')),
+ apply('<input type=password hidden>'+input('Email'))
+
+]
+export const moreFixtures=[
+ apply(input('Will you in the future need sponsorship?')),
+ apply(input('Will you need visa sponsorship in the future?')),
+ apply(input('Will you require visa sponsorship now or in the future?')),
+ apply(input('Will you ever require visa sponsorship?')),
+ apply(input('Will you in the future need sponsorship?')),
+ apply(input('Will you need employer sponsorship now or in the future?')),
+ apply(input('Upload your resume','type=file')),
+ apply(input('Preferred first name')),
+ apply(input('Preferred first name')),
+ apply(input('Minor'))
 ]
 export function html(path){
  const i=Number(path.split('/').pop())
- const content=path.startsWith('/apply/')?apply(email):fixtures[i-1]
+ const content=path.startsWith('/apply/')?apply(email):fixtures[i-1]||moreFixtures[i-fixtures.length-1]
  return '<!doctype html><title>Application '+i+'</title>'+script('document.addEventListener("submit",event=>{event.preventDefault();window.sent=true})')+content
 }

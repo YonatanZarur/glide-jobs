@@ -4,10 +4,7 @@ chrome.runtime.onMessage.addListener(({url},sender,respond)=>{
    const contexts=await chrome.runtime.getContexts({contextTypes:['TAB']})
    const identity=s=>s?.startsWith(chrome.runtime.getURL('batch.html')+'#')?JSON.stringify(JSON.parse(decodeURIComponent(s.split('#')[1])).ids?.sort()):null
    const found=contexts.find(c=>identity(c.documentUrl)===identity(url))
-   if(found){
-     await chrome.tabs.update(found.tabId,{active:true})
-     if(JSON.parse(decodeURIComponent(url.split('#')[1])).auto)await chrome.runtime.sendMessage({kind:'requestApproval',tabId:found.tabId}).catch(()=>{})
-   }
+   if(found)await chrome.tabs.update(found.tabId,{active:true})
    else await chrome.tabs.create({url})
  }).then(()=>respond(true),()=>respond(false))
  return true

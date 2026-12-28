@@ -5,9 +5,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const entries=[]
  const issues=[]
  const blocks=new Map()
+ const gate=globalThis.__glideGate?.()
+ if(gate?.login)return {error:'Finish sign-in or verification on the employer site before filling.'}
  if(document.documentElement&&!mode.verify){
    for(const el of document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]')){
-     if(el.checkVisibility({visibilityProperty:true})&&el.innerText.trim()&&!/^(success|saved|uploaded)/i.test(el.innerText.trim()))issues.push('Check validation on the site.')
+     if(!gate?.skip(el)&&el.checkVisibility({visibilityProperty:true})&&el.innerText.trim()&&!/^(success|saved|uploaded)/i.test(el.innerText.trim()))issues.push('Check validation on the site.')
    }
    if([...document.querySelectorAll('form [aria-busy=true],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
  }
@@ -79,12 +81,43 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    return false
  }
+ // A hidden upload input is usable only when tied to an unambiguous visible résumé prompt.
+ const resumePrompt=e=>{
+   if(!document.documentElement||adp&&missingResume||e.disabled||e.closest('[inert],[aria-hidden=true]'))return ''
+   const attr=[e.id,e.name,e.getAttribute('data-automation-id')].join(' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ')
+   const direct=tidy(basicLabel(e)+' '+attr)
+   const other=/cover[ _-]?letter|transcript|portfolio|writing sample|photo|other document|additional (?:file|document)|passport|reference|certificate|supporting document/i
+   const cv=/\b(?:resume|cv|curriculum vitae)\b/i
+   const matches=s=>cv.test(s.normalize('NFD').replace(/[\u0300-\u036f]/g,''))
+   if(other.test(direct))return ''
+   const parseOnly=/auto[ -]?fill (?:from|with|my|your|key)|to auto[ -]?fill|parse (?:your )?(?:cv|resume)|extract (?:your )?(?:profile|information)/i
+   if(parseOnly.test(direct))return 'parser'
+   const strong=matches(direct)
+   let required=star.test(direct)
+   let found=false
+   if(strong&&(visible(e)||e.labels?.[0]&&visible(e.labels[0])))found=true
+   for(let box=e.parentElement,depth=0;box&&depth<7;box=box.parentElement,depth++){
+     if(box.matches('html,body')||box.querySelectorAll('input[type=file]').length!==1)break
+     const text=tidy(txt(box))
+     if(text.length>520)break
+     if(parseOnly.test(text))return 'parser'
+     if(other.test(text))break
+     if(!visible(box))continue
+     const title=groupLabel(box)||txt(box.querySelector('legend,h2,h3,h4,label,.label,.file-upload__label,[data-automation-id=formLabel]'))
+     if((strong||matches(title)||matches(text)&&/upload|attach|choose|drag|drop|browse/i.test(text))&&
+       (visible(e)||text&&/upload|attach|choose|drag|drop|browse|select file/i.test(text)))
+       found=true
+     if(matches(title)&&star.test(title)||/(?:resume|résumé|cv|curriculum vitae)\s*(?:\*|\(required\))/i.test(text))required=true
+   }
+   return found?(required?'Resume*':'Resume'):''
+ }
  const fileWrapper=e=>{
    const box=e.closest('[data-automation-id=file-upload-drop-zone],.file-upload,.file-upload-wrapper,.upload-or-paste,fieldset,[role=group]')
    return box&&box.querySelectorAll('input[type=file]').length===1&&visible(box)?box:null
  }
  const getLabel=e=>{
    if(e===resumeInput)return 'Resume'
+   if(e.type==='file'){const cv=resumePrompt(e);if(cv)return cv}
    let raw=tidy(basicLabel(e))
    if(e.tagName==='BUTTON'&&custom(e)&&(!raw||placeholder(raw))){
      raw=groupLabel(e.closest('[role=group]'))||raw
@@ -162,7 +195,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      }catch{issues.push('Embedded form needs separate access.')}
    }
  }
- if(nodes.some(n=>(n.type==='password'||n.autocomplete==='one-time-code')&&visible(n))||document.documentElement&&[...document.querySelectorAll('iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]')].some(n=>visible(n)&&n.getBoundingClientRect().height>0&&!n.closest('.grecaptcha-badge')))return {error:'Finish sign-in or verification on the employer site before filling.'}
+ if(!gate&&(nodes.some(n=>(n.type==='password'||n.autocomplete==='one-time-code')&&visible(n))||document.documentElement&&[...document.querySelectorAll('iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]')].some(n=>visible(n)&&n.getBoundingClientRect().height>0&&!n.closest('.grecaptcha-badge'))))return {error:'Finish sign-in or verification on the employer site before filling.'}
  const uploads=missingResume?nodes.filter(n=>n.type==='file'):[]
  const resumeInput=uploads.length===1&&/upload your resume\/cv/i.test(page)&&
    !/cover letter|additional documents/i.test(page)&&desktopPicker(uploads[0])?uploads[0]:null
@@ -383,6 +416,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const seen=new Set()
  for(const e of nodes){
    try{
+   if(gate?.skip(e)||e.autocomplete==='one-time-code')continue
    if(e.tagName==='BUTTON'&&!custom(e))continue
    if(['submit','hidden','reset','image','password'].includes(e.type)||e.type==='search'&&!custom(e)&&!lookup(e)||e.type==='button'&&!custom(e))continue
    const section=identity.get(e)
@@ -395,8 +429,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      continue
    }
    if(e.closest('form[role=search],nav,[role=search],footer,form[action*="newsletter" i],form[action*="subscribe" i]'))continue
-   if(e!==resumeInput&&!visible(e)&&!(e.type==='radio'&&radioShown(e))&&!(e.type==='file'&&!e.disabled&&!e.closest('[inert],[aria-hidden=true]')&&(e.labels?.[0]&&visible(e.labels[0])||fileWrapper(e))))continue
-   let label=getLabel(e),choices=[],group=[e],manual=false
+   const resumeLabel=e.type==='file'&&resumePrompt(e)
+   if(resumeLabel==='parser')continue
+   if(!resumeLabel&&e!==resumeInput&&!visible(e)&&!(e.type==='radio'&&radioShown(e))&&!(e.type==='file'&&!e.disabled&&!e.closest('[inert],[aria-hidden=true]')&&(e.labels?.[0]&&visible(e.labels[0])||fileWrapper(e))))continue
+   let label=resumeLabel||getLabel(e),choices=[],group=[e],manual=false
    if(!mode.verify&&(e.getAttribute('aria-invalid')==='true'||e.value&&e.type!=='checkbox'&&e.type!=='radio'&&e.validity?.valid===false))issues.push('Validation failed — '+(label||'Unlabeled control'))
    if(lookup(e)){
      if(!mode.verify){
@@ -464,6 +500,16 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  }
  const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part).length>1}))
  if(!instructions){
+   if(gate){
+     const basics=new WeakMap()
+     fields.forEach((f,i)=>{
+       if(f.manual||f.ordinal||f.part||!['text','email','tel','url','select-one'].includes(f.type))return
+       if(!/^(?:first name|last name|preferred (?:first )?name|e-?mail(?: address)?|phone(?: number)?|city|state|zip code|postal code|school|college|university|academic institution|major|field of study|degree|linkedin(?: url)?|github(?: url)?|portfolio(?: url)?|personal website|minor|graduation year|notice period)[ *:]*$/i.test(f.label))return
+       if(/reference|emergency|parent|prior|guardian|manager|employer|supervisor|referrer|previous|salary|password|secret|security|account|card|visa|passport|ssn/i.test([f.context,f.hint,f.attributes].join(' ')))return
+       basics.set(entries[i].e,{label:f.label,type:f.type})
+     })
+     globalThis.__glideBasics=basics
+   }
    const scan={fields,...posting(),url:location.href,issues}
    const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick)
    if(!pending.length)return scan
