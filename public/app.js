@@ -69,14 +69,14 @@ function show(title,body,submit='',callback=null,extra='',wide=false){
  modal.scrollTop=0
 }
 function header(){
- $('#bar').innerHTML=`${button('<img alt="" src="/mark.svg">Glide','find','brand')}<nav>${[['find','search','Find jobs'],['apply','link','Apply by link'],['jobs','bag','My jobs']].map(([k,i,t])=>button(icon(i)+t,k,page===k?'active':'')).join('')}</nav>
+ $('#bar').innerHTML=`${button('<img alt="" src="/mark.svg">Glide','find','brand')}<nav>${[['find','search','Find jobs'],['suggested','bag','Suggested'],['apply','link','Apply by link'],['jobs','bag','My jobs']].map(([k,i,t])=>button(icon(i)+t,k,page===k?'active':'')).join('')}</nav>
  <div class="tools">${ib('bell','alerts','Notifications','',user.notices?.some(n=>n.time>user.seen)?'dot':'')}<span class="divider"></span>
  ${authenticated()?button(icon('user')+' My profile '+icon('down',15),'account',''):button('Continue with Google','google','primary')+button('Sign in','login','')}</div>`
 }
 function navigate(next){
  page=next;header();modal.close();window.scrollTo(0,0)
  clearTimeout(refreshTimer)
- if(page==='find')discover()
+ if(['find','suggested'].includes(page))discover()
  if(page==='apply')applyPage()
  if(page==='jobs')myJobs()
 }
@@ -84,8 +84,43 @@ const types=[['','Job type'],'Internship','Full-time']
 const modes=[['','Any arrangement'],'Remote','Hybrid','In-person']
 const levels=[['','Any level'],'Student','Entry level','Senior']
 const sponsors=[['','Any policy'],'Sponsorship offered','No sponsorship']
+const selectedJobs=new Map()
+function batchBar(){
+ const bar=$('#batch')
+ if(!bar)return
+ const count=selectedJobs.size
+ bar.hidden=!list.length&&!count
+ bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Select roles across companies. Review each application before submission.</div></div><div class="row">'+
+   (count?button('Clear','unpick','link'):'')+button('Select visible','pickall')+
+   (count?button('Autofill '+count+(count===1?' role':' roles'),'batch','primary'):'')+'</div>'
+}
+function pick(id){
+ if(selectedJobs.has(id))selectedJobs.delete(id)
+ else{
+   const j=list.find(j=>j.id===id)
+   if(!j||record(id)?.kind==='applied')return
+   selectedJobs.set(id,j)
+ }
+ updateSelection()
+}
+function updateSelection(){
+ batchBar()
+ for(const b of document.querySelectorAll('[data-act="pick"]')){
+   const on=selectedJobs.has(b.dataset.v)
+   b.setAttribute('aria-pressed',String(on))
+   b.textContent=on?'✓ Selected':'Select'
+ }
+}
+function launchBatch(){
+ const ids=[...selectedJobs.keys()]
+ if(!ids.length)return
+ const timer=setTimeout(()=>toast('Reload Glide Autofill in Chrome Extensions and refresh this page to connect.'),1500)
+ window.addEventListener('glide:opened',()=>clearTimeout(timer),{once:true})
+ window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify(ids)}))
+}
 function discover(){
- main.innerHTML=`<section class="hero"><h1>Find your next role</h1><p>Discover internships and full-time jobs across every field.</p>
+ const suggested=page==='suggested'
+ main.innerHTML=`<section class="hero"><h1>${suggested?'Suggested for you':'Find your next role'}</h1><p>${suggested?'Search by title, then select roles to fill together.':'Discover internships and full-time jobs across every field.'}</p>
  <form class="search" id="search">
  <label>${icon('search',22)}<input type="search" name="q" placeholder="Job title, keyword, or company" aria-label="Job title, keyword, or company" value="${esc(filters.q)}"></label>
  <label>${icon('pin',21)}<input type="search" name="location" placeholder="Location" aria-label="Location" value="${esc(filters.location)}"></label>
@@ -93,7 +128,7 @@ function discover(){
  <button class="primary">${icon('search',19)} Search jobs</button></form></section>
  <section class="between heading" hidden><div class="row"><h2 id="resultsTitle"></h2><span class="count" id="count">…</span></div>
  <div class="row mobile"><label class="sort"><select aria-label="Date posted" id="days">${options([['1','Past 24 hours'],['7','Past week'],['14','Past 2 weeks'],['30','Past month'],['0','Any time']],filters.days||'7')}</select>${icon('down',15)}</label>${button(icon('filter')+' Filters','filters')}<label class="sort">${icon('sort',17)}<select id="sort" aria-label="Sort jobs">${options(['Newest','Best match','Highest salary'],filters.sort)}</select>${icon('down',15)}</label></div></section>
- <div id="chips"></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
+ <div id="chips"></div><div class="between" id="batch" hidden></div><div id="results" class="grid" aria-live="polite"></div><div class="center" id="more"></div>`
  $('#search').onsubmit=e=>{e.preventDefault();Object.assign(filters,data(e.target));limit=12;results()}
  let typing
  $('#search input[name=q]').oninput=e=>{
@@ -119,7 +154,7 @@ function card(j){
  return `<article class="card" data-id="${esc(j.id)}"><div class="between"><div class="row company">${logo(j)}${esc(j.company)}</div>${bookmark(j)}</div>
  <h3>${button(esc(j.title.replace(/\s*\((?:Summer |Spring |Fall |Winter )?20\d\d(?: Start)?\)$/i,'')),'detail','',j.id)}</h3>
  <div class="line">${icon('pin',16)}<span title="${esc(j.location)}">${esc(j.location)}</span></div>
- ${tags(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
+ ${tags(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${authenticated()?'<button class="pick" type="button" data-act="pick" aria-pressed="'+selectedJobs.has(j.id)+'" data-v="'+esc(j.id)+'">'+(selectedJobs.has(j.id)?'✓ Selected':'Select')+'</button>':''}${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
 }
 const blank=(i,t,p,cta='')=>`<div class="blank">${icon(i,32)}<h3>${esc(t)}</h3><p>${esc(p)}</p>${cta}</div>`
 async function results(){
@@ -127,18 +162,19 @@ async function results(){
  try{
  const empty=!filters.q?.trim()
  $('.heading').hidden=empty
- if(empty){clearTimeout(refreshTimer);list=[];for(const id of ['#chips','#results','#more'])$(id).replaceChildren();return}
+ if(empty){clearTimeout(refreshTimer);list=[];batchBar();for(const id of ['#chips','#results','#more'])$(id).replaceChildren();return}
  const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort'&&k!=='days')
  $('#resultsTitle').textContent=active.length?'Search results':authenticated()?'Recommended jobs':'Explore jobs'
  $('#chips').innerHTML=active.length?`<div class="pills">${active.map(([k,v])=>button(esc((k==='min'?'$':k==='year'?'Class of ':'')+v)+icon('close',14),'chip','tag blue',k)).join('')}${button('Clear all','clear','link')}</div>`:''
  const res=await api('search',{sort:'Newest',days:'7',...filters,limit})
- if(n!==serial||page!=='find')return
+ if(n!==serial||!['find','suggested'].includes(page))return
  list=res.items
+ if(authenticated())batchBar()
  $('#count').textContent=res.total.toLocaleString('en-US')
  $('#results').innerHTML=list.map(card).join('')||(res.refreshing?blank('search','Finding openings…','Checking employer job boards.'):!res.lastUpdate?blank('search','Could not reach job boards','Check your connection and try again.',button('Retry','find')):blank('search','No matching jobs','Try a longer date range or fewer filters.',button('Reset filters','clear')))
  $('#more').innerHTML=list.length<res.total?button('Show more jobs '+icon('down'),'more'):''
  clearTimeout(refreshTimer)
- refreshTimer=setTimeout(()=>page==='find'&&results(),res.refreshing?3500:60000)
+ refreshTimer=setTimeout(()=>['find','suggested'].includes(page)&&results(),res.refreshing?3500:60000)
  }catch(e){error(e)}
 }
 function refinements(v){
@@ -146,7 +182,7 @@ function refinements(v){
 }
 function filterDialog(){
  Object.assign(filters,data($('#search')))
- show('Job filters',`<div class="two">${select('Job type','type',[['','All types'],...types.slice(1)],filters.type)}${refinements(filters)}</div>${user.records?.some(r=>r.kind!=='saved')||profile().companies?.length?`<label><input type="checkbox" name="similar" value="Similar roles" ${filters.similar?'checked':''}> Only show roles similar to my applications or target companies</label>`:''}<p class="small">Filters use the text and pay bands in employer listings. Choosing a salary, graduation year, work arrangement or sponsorship policy excludes jobs where that detail wasn’t identified.</p>`,'Apply filters',v=>{delete filters.similar;Object.assign(filters,v);limit=12;navigate('find')},button('Reset all','clear','link left'))
+ show('Job filters',`<div class="two">${select('Job type','type',[['','All types'],...types.slice(1)],filters.type)}${refinements(filters)}</div>${user.records?.some(r=>r.kind!=='saved')||profile().companies?.length?`<label><input type="checkbox" name="similar" value="Similar roles" ${filters.similar?'checked':''}> Only show roles similar to my applications or target companies</label>`:''}<p class="small">Filters use the text and pay bands in employer listings. Choosing a salary, graduation year, work arrangement or sponsorship policy excludes jobs where that detail wasn’t identified.</p>`,'Apply filters',v=>{delete filters.similar;Object.assign(filters,v);limit=12;navigate(page)},button('Reset all','clear','link left'))
 }
 async function showJob(id){
  const j=await api('detail',{id});detail=j
@@ -219,8 +255,8 @@ function editProfile(next){
  ${select('Will you now or in the future require sponsorship for employment visa status in the United States?','sponsorship',yesNo,p.sponsorship)}
  <p class="small">For other countries, save the exact authorization question in your answer library.</p>
  <h3 class="section">Autofill settings</h3>
- ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus LinkedIn, GitHub and portfolio']],p.scope)}
- <div class="tip">Glide pauses for unknown answers. Review your information on the employer’s website before submitting.</div>`,
+ ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus LinkedIn, GitHub and portfolio'],['all','All supported questions, including optional fields']],p.scope)}
+ <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. Review your information on the employer’s website before submitting.</div>`,
  'Save profile',async (b,form)=>{
    if(!b.type){form.elements.type.focus();throw Error('Choose a job type.')}
    b.companies=b.companies.split(/[\n,]/).map(s=>s.trim()).filter(Boolean)
@@ -253,7 +289,7 @@ async function alerts(){
  '',null,button('Done','seen','primary'))
 }
 function guide(){
- return `<details><summary>How to enable autofill in Chrome</summary><ol><li>Open chrome://extensions, enable Developer mode, and click Load unpacked.</li><li>Choose the <strong>extension</strong> folder inside the Glide project. Pin Glide Autofill.</li><li>Keep this tab open and signed in. Open the employer’s application in Chrome and click Glide Autofill. Review each value before filling.</li><li>Submit on the employer site, then mark the role as applied here to prevent repeat fills.</li></ol></details>`
+ return `<details><summary>How to enable autofill in Chrome</summary><ol><li>Open chrome://extensions, enable Developer mode, and click Load unpacked.</li><li>Choose the <strong>extension</strong> folder inside the Glide project. Pin Glide Autofill.</li><li>Keep this tab open and signed in. Open the employer’s application in Chrome and click Glide Autofill. Known answers fill immediately. Review the result and complete any missing answers.</li><li>Submit on the employer site, then mark the role as applied here to prevent repeat fills.</li></ol></details>`
 }
 function applyPage(){
  main.innerHTML=`<section class="focus"><h1>Apply by link</h1><p class="subtitle">Paste a job posting to prepare your application. Each role helps shape your recommendations.</p>
@@ -296,7 +332,7 @@ function ready(r,plan=[]){
  header()
  show('Application review',`<div><h2>${esc(r.title)}</h2><p>${esc(r.company)}</p></div>
  ${plan.map(f=>`<div class="record"><strong>${esc(f.label)}</strong><p>${esc(f.value||'Complete on the employer site')}</p></div>`).join('')}
- <small>${usageLine(r.usage)}. Profile and library matching use no AI.</small><div class="tip">Open the posting in Chrome, go to the application form and click Glide Autofill. Check the answers and submit yourself. Mark the job applied once you’re done.</div>
+ <small>${usageLine(r.usage)}. Profile and library matching use no AI.</small><div class="tip">Open the application form in Chrome. Click Glide Autofill to fill known answers immediately. Review before submitting. Mark the job applied once you’re done.</div>
  ${guide()}`,'',null,button('Mark applied','applied','outline',r.id)+`<a class="primary button" href="${esc(r.url)}" rel="noopener noreferrer" target="_blank">Open posting ${icon('go',16)}</a>`)
 }
 
@@ -328,6 +364,16 @@ async function save(id){
 }
 async function action(k,v){
  switch(k){
+ case 'suggested':return requireUser(()=>{
+   filters.q=filters.q||profile().q||''
+   filters.sort='Best match'
+   if(!filters.type&&profile().type!=='Both')filters.type=profile().type||''
+   navigate('suggested')
+ })
+ case 'pick':return pick(v)
+ case 'pickall':for(const j of list)if(!selectedJobs.has(j.id))selectedJobs.set(j.id,j);return updateSelection()
+ case 'unpick':selectedJobs.clear();return updateSelection()
+ case 'batch':return requireUser(launchBatch)
  case 'find':case 'apply':return navigate(k)
  case 'jobs':return requireUser(()=>{tab='';navigate('jobs')})
  case 'tab':tab=v;return myJobs()
@@ -340,17 +386,17 @@ async function action(k,v){
  case 'library':return library()
  case 'answer':return editAnswer(v)
  case 'forget':user=await api('forget',{uid:v});return library()
- case 'logout':user=await api('logout');filters={};return navigate('find')
- case 'delete':return show('Delete your account?','<p>This permanently removes your profile, résumé, answers, saved jobs and application history from Glide.</p>','Delete all my data',async()=>{user=await api('delete');filters={};navigate('find')})
+ case 'logout':selectedJobs.clear();user=await api('logout');filters={};return navigate('find')
+ case 'delete':return show('Delete your account?','<p>This permanently removes your profile, résumé, answers, saved jobs and application history from Glide.</p>','Delete all my data',async()=>{user=await api('delete');selectedJobs.clear();filters={};navigate('find')})
  case 'filters':return filterDialog()
- case 'clear':filters={};limit=12;return navigate('find')
- case 'chip':delete filters[v];return navigate('find')
+ case 'clear':filters={};limit=12;return navigate(page)
+ case 'chip':delete filters[v];return navigate(page)
  case 'more':limit+=12;return results()
  case 'detail':return showJob(v)
  case 'start':return requireUser(()=>lookup(detail.url))
  case 'save':return requireUser(()=>save(v))
  case 'review':return lookup(record(v).url)
- case 'applied':return show('Mark as applied?',`<p>Confirm you submitted <b>${esc(record(v).title)}</b> on the employer’s site. Glide will block another fill for this posting.</p>`,'Yes, I submitted',async()=>{user=await api('job',{url:record(v).url,kind:'applied'});navigate(page)})
+ case 'applied':return show('Mark as applied?',`<p>Confirm you submitted <b>${esc(record(v).title)}</b> on the employer’s site. Glide will block another fill for this posting.</p>`,'Yes, I submitted',async()=>{user=await api('job',{url:record(v).url,kind:'applied'});selectedJobs.delete(v);navigate(page)})
  case 'remove':return show('Remove this job?',`<p>This also removes job-specific answers${record(v).kind==='applied'?' and the duplicate protection for this position':''}.</p>`,'Remove job',async()=>{user=await api('remove',{id:v});navigate(page)})
  case 'alerts':return alerts()
  case 'seen':user=await api('seen');header();return modal.close()
@@ -370,7 +416,7 @@ modal.addEventListener('close',()=>{if(!modal.open){modal.innerHTML='';if(page==
 async function sync(){
  const previous=user
  user=await api('me')
- if(previous.email!==user.email){filters={};navigate('find');return}
+ if(previous.email!==user.email){selectedJobs.clear();filters={};navigate('find');return}
  header()
  if(user.notices?.some(n=>n.time>user.seen&&!previous.notices?.some(m=>m.id===n.id&&m.text===n.text)))toast('New notification · Check the bell for details')
  if(!modal.open&&page==='jobs')myJobs()

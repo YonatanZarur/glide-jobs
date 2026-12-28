@@ -1,0 +1,147 @@
+import {resolve,fieldInfo} from './answers.js'
+import {inspectForm} from './form.js'
+
+export const base='http://127.0.0.1:4317/'
+export async function run(tab,func,...args){
+ const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func,args})
+ if(!r?.result||r.result.error)throw Error(r?.result?.error||'Unable to read this page. Reopen Glide.')
+ return r.result
+}
+export function api(app,path,body={}){
+ return run(app,async (url,path,body)=>{
+   if(location.href!==url)return {error:'Keep the Glide dashboard open.'}
+   return (await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json()
+ },base,path,body)
+}
+function workday(u){
+ if(!u.hostname.endsWith('.myworkdayjobs.com'))return
+ const path=u.pathname.replace(/^\/[a-z]{2}-[A-Z]{2}\//,'/')
+ const match=path.match(/^\/([^/]+)\/job\/(?:[^/]+\/)*[^/]*_([a-z\d-]+)(?:\/apply(?:\/applyManually)?)?\/?$/i)
+ if(match)return u.host+'/'+match[1]+'/'+match[2]
+}
+function adp(u){
+ const p=u.searchParams
+ if(u.hostname==='myjobs.adp.com'&&u.pathname.endsWith('/cx/job-details'))return [u.pathname.split('/')[1],p.get('reqId')]
+ if(u.hostname==='recruiting.adp.com')return [p.get('ncsp'),p.get('_reqID')||p.get('r')]
+}
+export function originsFor(url){
+ const u=new URL(url)
+ const origins=[u.origin+'/*']
+ if(u.hostname==='myjobs.adp.com'&&adp(u)?.[1])origins.push('https://recruiting.adp.com/*')
+ return origins
+}
+export function applicationURL(value){
+ const u=new URL(value)
+ if(u.protocol!=='https:'||u.username||u.password)throw Error('Open an HTTPS application first.')
+ if(workday(u)&&!u.pathname.includes('/apply'))u.pathname=u.pathname.replace(/\/$/,'')+'/apply/applyManually'
+ if(u.hostname==='jobs.ashbyhq.com'&&!/\/application\/?$/.test(u.pathname))u.pathname=u.pathname.replace(/\/$/,'')+'/application'
+ if(u.hostname==='jobs.lever.co'&&!/\/apply\/?$/.test(u.pathname))u.pathname=u.pathname.replace(/\/$/,'')+'/apply'
+ return u.href
+}
+export function samePosting(a,b){
+ try{
+   const left=new URL(a),right=new URL(b)
+   if([left,right].some(u=>u.protocol!=='https:'||u.username||u.password))return false
+   if(workday(left))return workday(left)===workday(right)
+   const x=adp(left),y=adp(right)
+   if(x?.[0]&&x[1]&&y)return x[0]===y[0]&&x[1]===y[1]
+   const normalize=s=>{
+     const u=new URL(applicationURL(s))
+     for(const k of [...u.searchParams.keys()])if(/^(utm_.+|gh_src|source|ref|refId|trk)$/i.test(k))u.searchParams.delete(k)
+     u.searchParams.sort()
+     u.pathname=u.pathname.replace(/\/$/,'')
+     if(u.hash==='#app')u.hash=''
+     return u.href
+   }
+   return normalize(a)===normalize(b)
+ }catch{return false}
+}
+export function privateQuestion(label){
+ return /\b(gender|race|ethnic\w*|hispanic|latino|self.identif\w*|veteran|disabilit\w*|pronouns?|sexual|religion|health|birth|medical|criminal|salary|compensation|citizenship|nationality|demographic\w*)\b/i.test(label)
+}
+export function automatic(plan,attach=false){
+ return plan.filter(f=>f.value&&!f.manual&&(!f.resume||attach)&&!privateQuestion(f.label)&&
+   !(['dropdown','select-one','radio'].includes(f.type)&&!f.choices.includes(f.value)))
+}
+export function selectedItems(items){
+ return items.filter(i=>i.check.checked&&(i.f.value||i.input?.value.trim()))
+}
+export function session(app,tab,email,job){
+ const url=tab.url
+ const call=(path,data)=>api(app,path,{...data,expectedUser:email})
+ let context
+ const scan=async quick=>{
+   context??=await call('me',{})
+   const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
+   if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
+   const request=await run(tab,inspectForm,url,null,null,{quick,all:context.profile.scope==='all'})
+   if(job&&!samePosting(url,job.url))throw Error('Open the selected posting to continue.')
+   if(!job&&related.length){
+     const match=related.find(r=>r.title&&r.company&&!r.company.includes('.myworkdayjobs.com')&&!r.company.endsWith('adp.com'))||related[0]
+     request.url=match.url
+     if(match.title)request.title=match.title
+     if(match.company)request.company=match.company
+   }
+   if(job)Object.assign(request,{url:job.url,company:job.company,title:job.title})
+   return request
+ }
+ async function prepare(request,extra={}){
+   const state=context||await call('me',{})
+   const profile={...state.profile,resume:state.profile?.resume?{name:state.profile.resume}:null}
+   const fields=request.fields.map(f=>({
+     ...f,required:profile.scope==='all'||f.required,
+     label:f.type==='file'&&fieldInfo(f,profile).name==='resume'?'Resume':f.label
+   }))
+   const result=await call('prepare',{...request,fields,account:email,...extra})
+   if(result.account!==email||job&&result.record.id!==job.id)throw Error('Account or job changed. Start again.')
+   // Also resolve locally so an already running dashboard can use new aliases.
+   const fresh=extra.answers?.length?await call('me',{}):state
+   context=fresh
+   result.plan=request.fields.map((f,index)=>{
+     const remote=result.plan.find(r=>r.index===index)
+     const local=resolve({...f,index},profile,fresh.answers,result.record.id,result.record.company)
+     if(!local||local.manual)return local
+     const chosen=local.value||local.localOnly||local.resume?local:remote||local
+     return {...chosen,required:f.required}
+   }).filter(Boolean)
+   return result
+ }
+ const fill=async (fields,file)=>fields.length?(await run(tab,inspectForm,url,fields,fields.some(f=>f.resume)?file||null:null)).done:[]
+ async function process({attach=false,automaticFill=true,refresh=false}={}){
+   context=null
+   const filled=[],attempted=new Set()
+   let request,result
+   for(let pass=0;pass<4;pass++){
+     const quick=pass===0&&automaticFill
+     request=await scan(quick)
+     if(!request.fields.length&&!job&&!result&&!refresh)break
+     result=await prepare(request)
+     const ready=automatic(result.plan,attach).filter(f=>!attempted.has(f.label))
+     const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||context.profile.scope==='all')&&!f.choices.length&&!f.manual)
+     if(!automaticFill||pass===3||!ready.length&&!needsMenus)break
+     if(!ready.length)continue
+     if(ready.some(f=>f.resume))result=await prepare(request,{fill:true})
+     const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
+     const done=await fill(safe,result.resume)
+     for(const f of ready){
+       attempted.add(f.label)
+       if(done.includes(f.index))filled.push(f)
+     }
+     if(!done.length&&!needsMenus)break
+     if(done.length)await new Promise(r=>setTimeout(r,140))
+   }
+   return {request,result,filled}
+ }
+ async function answer(request,selected){
+   context=null
+   const answers=selected.filter(i=>i.input).map(i=>({label:i.f.label,value:i.input.value.trim(),local:i.local.checked}))
+   const result=await prepare(request,{answers,fill:selected.some(i=>i.f.resume)})
+   const approved=selected.flatMap(i=>{
+     const actual=result.plan.find(a=>a.index===i.f.index)
+     return actual&&!actual.manual&&actual.value===(i.f.value||i.input?.value.trim())?[actual]:[]
+   })
+   const done=await fill(approved,result.resume)
+   return approved.filter(f=>done.includes(f.index))
+ }
+ return {process,answer,match:(request,field)=>call('match',{...request,account:email,field})}
+}

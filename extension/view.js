@@ -1,0 +1,89 @@
+import {privateQuestion,selectedItems} from './engine.js'
+export function add(parent,tag,text){
+ const node=document.createElement(tag)
+ node.textContent=text||''
+ parent.append(node)
+ return node
+}
+export function summary(root,fields){
+ if(!fields.length)return
+ const details=add(root,'details')
+ add(details,'summary','Review '+fields.length+' filled answers')
+ for(const f of fields){
+   add(details,'strong',f.label)
+   add(details,'p',f.value)
+ }
+}
+export function review(form,flow,{request,result,filled},refresh){
+ form.replaceChildren()
+ summary(form,filled)
+ const cardHelp='Click SELECT on the résumé card and reopen Glide while Your Desktop is visible.'
+ if(!result){add(form,'p','No empty accessible fields. Check the current step or open the application directly.');return}
+ const {plan,record,aiHost}=result
+ const meter=add(form,'small')
+ function report(u={}){
+   const cost=u.missing||u.unpriced?'cost unknown':'$'+(u.cost||0).toFixed(6)+' estimated'
+   meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+(aiHost?'Only “Suggest match” uses AI.':'All matching is local.')
+ }
+ report(record.usage)
+ if(request.issues?.length)add(form,'p','Check unreadable controls on the application.')
+ if(!plan.length)add(form,'p','No more matching fields detected. Check the employer form before submitting.')
+ const inputs=[]
+ for(const f of plan){
+   const row=add(form,'section')
+   if(f.type==='resume-card'){add(row,'p',cardHelp);continue}
+   if(f.resume&&!f.value){add(row,'p','Add a PDF to your Glide profile or choose a file on the application.');continue}
+   const title=add(row,'label')
+   const check=add(title,'input')
+   check.type='checkbox'
+   check.checked=!f.manual&&!f.resume&&!(f.value&&privateQuestion(f.label))
+   check.disabled=!!f.manual
+   add(title,'strong',f.label||'Unlabeled field')
+   if(f.resume)add(row,'p','Check to attach. The site may upload this file immediately.')
+   if(request.fields[f.index]?.followUp)add(row,'p','Choosing No will reveal a follow-up question.')
+   if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
+   if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
+   const input=add(row,f.choices.length?'select':'textarea')
+   input.setAttribute('aria-label',f.label)
+   if(f.choices.length){
+     input.add(new Option('Choose an answer',''))
+     f.choices.forEach(c=>input.add(new Option(c,c)))
+   }else input.placeholder='Leave blank to skip'
+   const label=add(row,'label'),local=add(label,'input')
+   local.type='checkbox';local.checked=f.localOnly||privateQuestion(f.label)
+   local.disabled=!!f.localOnly
+   add(label,'span','Remember only for this job')
+   if(aiHost&&f.unrecognized&&!privateQuestion(f.label)&&!f.choices.length){
+     const ask=add(row,'button','Suggest match · uses AI')
+     ask.type='button'
+     add(row,'small','Sends question labels only to '+aiHost+'.')
+     ask.onclick=async()=>{
+       ask.disabled=true
+       try{
+         const {suggestion,usage}=await flow.match(request,f)
+         report(usage)
+         if(!suggestion){add(row,'p','No confident match.');return}
+         const accept=add(row,'button','Use '+suggestion.label+' · '+suggestion.value)
+         accept.type='button'
+         accept.onclick=()=>{input.value=suggestion.value;accept.remove()}
+       }catch(e){add(row,'p',e.message)}
+     }
+   }
+   inputs.push({f,check,input,local})
+ }
+ form.onsubmit=e=>e.preventDefault()
+ if(!inputs.length)return
+ const footer=add(form,'footer')
+ const note=add(footer,'p')
+ const submit=add(footer,'button','Save and fill answers')
+ form.onsubmit=async e=>{
+   e.preventDefault()
+   const selected=selectedItems(inputs)
+   if(!selected.length){note.textContent='Choose or enter an answer first.';return}
+   submit.disabled=true
+   try{
+     const done=await flow.answer(request,selected)
+     await refresh([...filled,...done],selected.length-done.length)
+   }catch(err){note.textContent=err.message;submit.disabled=false}
+ }
+}

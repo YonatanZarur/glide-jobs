@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glide · Application queue</title>
+<style>
+*{box-sizing:border-box}body{background:#f6f8fc;color:#132445;font:15px/1.5 system-ui;margin:0}
+main{margin:36px auto;width:min(94%,880px)}
+h1,h2,p{margin:8px 0}h2{font-size:18px}
+small,label{color:#536781}article,header{background:white;border-radius:16px;border:1px solid #d6e2f5;padding:20px;margin:14px 0;overflow-wrap:anywhere}
+section,details{border-top:1px solid #dce4ef;padding:12px 0;margin:10px 0}
+summary{cursor:pointer;color:#2459e9;font-weight:600;margin-bottom:10px}
+button,input,textarea,select{font:inherit}button{cursor:pointer;background:#2459e9;color:white;border:0;border-radius:10px;margin:10px 8px 0 0;padding:10px 16px;font-weight:600}
+button:disabled{opacity:.6;cursor:default}button.secondary{color:#2459e9;background:#edf3ff}
+select,textarea{display:block;padding:8px;border-radius:8px;border:1px solid #c5d2e5;width:100%;margin:6px 0}
+p{white-space:pre-line}.status{font-weight:600;color:#194192}strong{display:block}section strong{display:inline}
+</style>
+<main>
+<h1>Application queue</h1>
+<header>
+<p id="status" role="status">Checking selected jobs…</p>
+<p>Glide requests Chrome access for the listed sites and opens each role in a tab. These sites can collect information as soon as it’s filled. Review answers here before submitting.</p>
+<label hidden id="pdf"><input type="checkbox"> Attach my saved résumé to matching fields on these sites</label>
+<div><button id="start" disabled>Fill selected applications</button><button class="secondary" id="stop" hidden>Stop queue</button></div>
+</header>
+<div id="queue"></div>
+</main>
+<script type="module" src="batch.js"></script>
