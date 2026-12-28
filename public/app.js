@@ -1,4 +1,4 @@
-import {sections,documents,mappingKeys} from '/profile.js'
+import {sections,documents,mappingKeys,repeats} from '/profile.js'
 
 const $=s=>document.querySelector(s), main=$('#main'), modal=$('#modal')
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -98,17 +98,21 @@ function restoreSelection(){
    if(record(id)?.kind!=='applied')selectedJobs.set(id,{id})
 }
 const uploadSelection=new Set()
+let parallel=4,openApply=false
 function batchBar(){
  const bar=$('#batch')
  if(!bar)return
  const count=selectedJobs.size
  bar.hidden=!list.length&&!count
- bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Glide opens Apply and continues through each form. Approve automatic submission in the queue or review individually.</div>'+
+ bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Glide waits for your Apply click and stops for review. Sites can collect answers immediately.</div>'+
+   '<label class="small">Concurrent jobs <select id="parallel">'+options(Array.from({length:10},(_,i)=>String(i+1)),String(parallel))+'</select></label> <label class="small"><input id="openApply" type="checkbox" '+(openApply?'checked':'')+'> Open Apply for me</label> '+
    (count?documents.filter(k=>profile()[k]).map(k=>'<label class="small"><input type="checkbox" data-doc="'+k+'" '+(uploadSelection.has(k)?'checked':'')+'> Attach '+({resume:'résumé',coverLetter:'cover letter',transcript:'transcript'})[k]+' </label>').join(''):'')+'</div><div class="row">'+
    (count?button('Clear','unpick','link'):'')+(list.length?button('Select All','pickall'):'')+
-   (count?button('Autofill '+count+(count===1?' role':' roles'),'batch')+button('Auto-apply to '+count,'autoapply','primary'):'')+'</div>'
+   (count?button('Autofill '+count+(count===1?' role':' roles'),'batch','primary')+button('Auto-apply to '+count,'autoapply'):'')+'</div>'
 }
 document.addEventListener('change',e=>{
+ if(e.target.id==='parallel')parallel=Number(e.target.value)
+ if(e.target.id==='openApply')openApply=e.target.checked
  const doc=e.target.dataset.doc
  if(doc)e.target.checked?uploadSelection.add(doc):uploadSelection.delete(doc)
 })
@@ -129,12 +133,22 @@ function updateSelection(){
    b.textContent=on?'✓ Selected':'Select'
  }
 }
-function launchBatch(auto=false){
- const ids=[...selectedJobs.keys()]
+function launchBatch(auto=false,resume=false){
+ const ids=resume?user.lastBatch.filter(id=>record(id)?.kind!=='applied'):[...selectedJobs.keys()]
  if(!ids.length||ids.length>25&&!confirm('Open '+ids.length+' employer tabs?'))return
  const timer=setTimeout(()=>toast('Reload Glide Autofill in Chrome Extensions and refresh this page to connect.'),1500)
- window.addEventListener('glide:opened',()=>clearTimeout(timer),{once:true})
- window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:[...uploadSelection],auto})}))
+ const owner=user.email
+ const opened=async()=>{
+   clearTimeout(timer)
+   if(resume||owner!==user.email)return
+   try{
+     const saved=await api('queue',{ids})
+     if(owner===user.email)user.lastBatch=saved.lastBatch
+   }catch{toast('Queue opened. Could not save this batch for later.')}
+ }
+ window.addEventListener('glide:opened',opened,{once:true})
+ setTimeout(()=>window.removeEventListener('glide:opened',opened),10000)
+ window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:resume?[]:[...uploadSelection],auto,parallel,manualApply:resume||!openApply&&!auto})}))
 }
 function discover(){
  const suggested=page==='suggested'
@@ -257,6 +271,14 @@ async function requireUser(next){
  return next()
 }
 const readFile=file=>new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok({name:file.name,data:r.result.split(',')[1]});r.onerror=()=>bad(Error('Could not read the résumé.'));r.readAsDataURL(file)})
+const kindLabel={education:'Previous schools',employment:'Employment and internships, most recent first',permits:'Additional work countries'}
+function optional(label,k,v){
+ return label.endsWith('?')?select(label,k,[['','Ask me'],'Yes','No'],v):/ date$/i.test(label)?field(label,k,v,'date'):
+ /projects|coursework|duties|responsibilities|activities|leadership|referral|previous (applications|company)/i.test(label)?area(label,k,v):field(label,k,v)
+}
+function repeatRow(kind,row={}){
+ return `<div class="record stack" data-group="${kind}"><div class="two">${Object.entries(repeats[kind]).map(([k,l])=>optional(l,kind+'_'+k,row[k])).join('')}</div>${button('Remove entry','dropRow','link')}</div>`
+}
 function editProfile(next){
  const p=profile()
  const input=(label,k,t='text',hint='',attrs='')=>field(label,k,p[k],t,hint,attrs)
@@ -279,13 +301,14 @@ function editProfile(next){
  <div class="two">${input('School or university','school')}${input('Degree','degree')}${input('Major or field of study','major')}${input('GPA','gpa')}${input('Available start date','availability','date')}${select('Open to relocating?','relocation',yesNo,p.relocation)}</div>
  ${select('Are you legally authorized to work in the United States?','authorized',yesNo,p.authorized)}
  ${select('Will you now or in the future require sponsorship for employment visa status in the United States?','sponsorship',yesNo,p.sponsorship)}
- <p class="small">For other countries, save the exact authorization question in your answer library.</p>
+ <p class="small">Add other work countries below. Leave uncertain eligibility questions blank.</p>
  <details><summary>Cover letter and transcript</summary>
  <div class="stack">${['coverLetter','transcript'].map(key=>{
    const label=key==='coverLetter'?'Cover letter':'Transcript'
    return (p[key]?`<label><input type="checkbox" name="remove${key[0].toUpperCase()+key.slice(1)}"> Remove ${esc(p[key])}</label>`:'')+field(label+' (PDF up to 5 MB)',key,'','file','','accept=".pdf,application/pdf"')
  }).join('')}</div></details>
  ${sections.map(([heading,rows])=>`<details><summary>${esc(heading)}</summary><div class="two">${rows.map(({key,label,type})=>type==='long'?area(label,key,p[key]):type==='yes'?select(label,key,yesNo,p[key]):input(label,key,type,'',type==='number'?'min="0" step="any"':'')).join('')}</div></details>`).join('')}
+ ${Object.keys(repeats).map(kind=>`<details><summary>${kindLabel[kind]}</summary><div class="stack" id="rows-${kind}">${(p[kind]||[]).map(row=>repeatRow(kind,row)).join('')}</div>${button('Add entry','addRow','outline',kind)}</details>`).join('')}
  <details><summary>Custom question</summary>${field('Question','customLabel')}${area('Reusable answer','customValue')}<small>Edit custom questions in the answer library.</small></details>
  <h3 class="section">Autofill settings</h3>
  ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
@@ -297,6 +320,9 @@ function editProfile(next){
    for(const k of documents){
      if(b[k].size>5242880)throw Error('Each PDF must be 5 MB or smaller.')
      b[k]=b[k].size?await readFile(b[k]):null
+   }
+   for(const kind of Object.keys(repeats)){
+     b[kind]=[...form.querySelectorAll('[data-group='+kind+']')].map(row=>Object.fromEntries(Object.keys(repeats[kind]).map(k=>[k,row.querySelector('[name='+kind+'_'+k+']').value])))
    }
    user=await api('profile',b)
    navigate(page);toast('Profile saved')
@@ -311,7 +337,7 @@ function account(){
  ${button('Delete account and data','delete','danger')}`)
 }
 function library(){
- show('Answer library',`<p class="small">Glide matches exact questions and common wording variations without AI. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
+ show('Answer library',`<p class="small">Glide matches exact questions and common wording variations locally. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
  ${user.answers.map(a=>`<div class="record stack"><div><strong>${esc(a.label)}</strong><p>${esc(a.mapping?profile()[a.mapping]||'Profile field empty':a.value)}</p><small>${a.mapping?'Linked to '+esc(a.mapping)+' · ':''}${a.scope?esc(record(a.scope)?.title):'All jobs'}</small></div><div class="row">${button('Edit','answer','link',a.uid)}${ib('trash','forget','Delete answer',a.uid)}</div></div>`).join('')}`,'',null,button('Add answer','answer','primary'))
 }
 function editAnswer(uid){
@@ -368,7 +394,7 @@ function ready(r,plan=[]){
  header()
  show('Application review',`<div><h2>${esc(r.title)}</h2><p>${esc(r.company)}</p></div>
  ${plan.map(f=>`<div class="record"><strong>${esc(f.label)}</strong><p>${esc(f.value||'Complete on the employer site')}</p></div>`).join('')}
- <small>${usageLine(r.usage)}. Profile and library matching use no AI.</small><div class="tip">Open the application form in Chrome. Click Glide Autofill to fill known answers immediately. Review before submitting. Mark the job applied once you’re done.</div>
+ <small>${usageLine(r.usage)}. Matching runs locally.</small><div class="tip">Open the application form in Chrome. Click Glide Autofill to fill known answers immediately. Review before submitting. Mark the job applied once you’re done.</div>
  ${guide()}`,'',null,button('Mark applied','applied','outline',r.id)+`<a class="primary button" href="${esc(r.url)}" rel="noopener noreferrer" target="_blank">Open posting ${icon('go',16)}</a>`)
 }
 
@@ -389,6 +415,7 @@ function myJobs(){
  if(tab==='applied')rows.sort((a,b)=>b.updated-a.updated)
  main.innerHTML=`<section class="focus"><div class="between"><h1>${tab==='applied'?'Applied':'My jobs'}</h1>${button(icon('link')+' Apply by link','apply','primary')}</div>
  <div class="switch">${Object.entries({'':'All jobs',...labels}).map(([k,v])=>button(v,'tab',tab===k?'active':'',k)).join('')}</div>
+ ${tab!=='applied'&&user.lastBatch?.some(id=>record(id)?.kind!=='applied')?button('Reopen last batch','reopen')+' <small>Review mode · No new attachments</small>':''}
  <div class="stack">${rows.map(recordCard).join('')||blank('bag','No jobs here yet','Save a role or start an application to track it here.',button('Find jobs','find','primary'))}</div></section>`
 }
 async function save(id){
@@ -408,6 +435,7 @@ async function action(k,v){
    if(!filters.type&&profile().type!=='Both')filters.type=profile().type||''
    navigate('suggested')
  })
+ case 'addRow':return $('#rows-'+v).insertAdjacentHTML('beforeend',repeatRow(v))
  case 'pick':return pick(v)
  case 'pickall':{
    const key=serial
@@ -424,7 +452,8 @@ async function action(k,v){
  case 'find':delete filters.target;return navigate(k)
  case 'apply':return navigate(k)
  case 'history':return requireUser(async()=>{user=await api('me');tab='applied';navigate('jobs')})
- case 'jobs':return requireUser(()=>{tab='';navigate('jobs')})
+ case 'jobs':return requireUser(async()=>{user=await api('me');tab='';navigate('jobs')})
+ case 'reopen':return requireUser(()=>launchBatch(false,true))
  case 'tab':tab=v;header();return myJobs()
  case 'close':return modal.close()
  case 'google':return google(modal.open?afterLogin:undefined)
@@ -458,6 +487,7 @@ async function action(k,v){
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-act]'),card=e.target.closest('[data-id]')
+ if(b?.dataset.act==='dropRow')return b.closest('[data-group]').remove()
  if(b)action(b.dataset.act,b.dataset.v).catch(error)
  else if(card)showJob(card.dataset.id).catch(error)
 })

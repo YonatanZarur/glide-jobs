@@ -3,6 +3,29 @@
   "version": "1.0.0",
   "type": "module",
   "private": true,
-  "engines": {"node": ">=24"},
-  "scripts": {"start": "node server.mjs", "test": "node --test"}
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "model": "node scripts/model.mjs",
+    "e2e": "node qa/batch.mjs"
+  },
+  "devDependencies": {
+    "@angular/compiler": "^20.3.36",
+    "@angular/core": "^20.3.36",
+    "@angular/platform-browser": "^20.3.36",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.59.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rxjs": "^7.8.2",
+    "tslib": "^2.9.1",
+    "vue": "^3.5.48"
+  },
+  "dependencies": {
+    "@huggingface/tokenizers": "^0.3.0",
+    "onnxruntime-node": "^1.22.0"
+  }
 }

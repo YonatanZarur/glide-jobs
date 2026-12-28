@@ -92,6 +92,18 @@ async function submitReview(root,tab,job,app,email,lock,attempted,valid,autoAllo
    updateSend()
  }
 }
+// Apply the limit to rechecks and redirects too, including late SPA changes.
+const pendingChecks=[]
+let inFlight=0,limit=4
+async function withSlot(fn){
+ if(inFlight>=limit)await new Promise(resolve=>pendingChecks.push(resolve))
+ else inFlight++
+ try{return await fn()}finally{
+   const next=pendingChecks.shift()
+   if(next)next()
+   else inFlight--
+ }
+}
 const controllers=new Map()
 const live=()=>typeof localStorage.setItem==='function'
 const save=(key,data)=>{if(live())localStorage.setItem(key,JSON.stringify(data))}
@@ -103,12 +115,13 @@ async function digest(s){
 }
 async function launch(item,app,email,attach,restore=false){
  const {job,root,note,target}=item
+ const openedAt=Date.now()
  const token=await digest(JSON.stringify([email,job.id])),lock='attempt-'+token,key='queue-'+token
  const channel=crypto.randomUUID()
- const walked=new Set()
+ const walked=new Set(read(key)?.walked||[])
  let settling='',lastStep='',settles=0,saving=false
  item.stopped=()=>halt()
- item.resumeAuto=()=>{if(state.phase==='Ready for Review'||state.phase==='Needs Information'&&![...form.querySelectorAll('textarea,select')].some(n=>n.value))schedule(0)}
+ item.resumeAuto=()=>{if(state.phase==='Ready for Review'||['Needs Information','Waiting for Information'].includes(state.phase)&&![...form.querySelectorAll('textarea,select')].some(n=>n.value))schedule(0)}
  function attempted(){
    epoch++
    set('Needs Information','Sent to employer form. Checking for receipt…')
@@ -141,7 +154,8 @@ async function launch(item,app,email,attach,restore=false){
      return true
    }
    if(!nav.signature)return false
-   if(walked.has(nav.signature)||walked.size>=24){
+   const stepID=await digest(nav.signature)
+   if(walked.has(stepID)||walked.size>=24){
      set('Needs Information','Step did not advance. Check the employer tab for errors.')
      return true
    }
@@ -155,14 +169,14 @@ async function launch(item,app,email,attach,restore=false){
      return true
    }
    if(!active())return true
-   walked.add(nav.signature)
+   walked.add(stepID);state.walked=[...walked];save(key,state)
    applyOrigin=nav.destination;applyUntil=Date.now()+30000
-   set('Autofilling',kind==='apply'?'Opening application':'Continuing to next step')
+   set('Navigating',kind==='apply'?'Opening application':'Continuing to next step')
    const result=await run(tab,navigation,tab.url,kind,nav.signature)
    if(result.open&&active()){
      const childTab=await chrome.tabs.create({url:result.open,active:false})
      child(childTab.id)
-   }else if(result.blocked)walked.delete(nav.signature)
+   }else if(result.blocked){walked.delete(stepID);state.walked=[...walked];save(key,state)}
    schedule(result.dropdown?320:1800)
    return true
  }
@@ -172,6 +186,8 @@ async function launch(item,app,email,attach,restore=false){
  const form=add(root,'form'),final=add(root,'div')
  const actions=add(root,'div')
  const set=(phase,detail='')=>{
+   if(manualApply&&phase==='Needs Information')phase='Waiting for Information'
+   if(!root.dataset?.elapsed&&root.dataset&&['Ready for Review','Needs Information','Waiting for Information','Failed','Waiting for Login'].includes(phase))root.dataset.elapsed=String(Date.now()-openedAt)
    state.phase=phase
    note.textContent=phase+(detail?' · '+detail:'')
    save(key,state)
@@ -187,9 +203,9 @@ async function launch(item,app,email,attach,restore=false){
    timer=setTimeout(()=>check().catch(fail),ms)
  }
  function track(id){
-   if(state.tab)controllers.delete(state.tab)
+   if(controllers.get(state.tab)?.channel===channel)controllers.delete(state.tab)
    state.tab=id
-   controllers.set(id,{channel,learned:()=>{if(state.phase==='Needs Information'&&!saving&&!form.querySelector('textarea:focus,select:focus')&&![...form.querySelectorAll('textarea,select')].some(n=>n.value))schedule(100)},changed,child,close,focus:()=>{root.scrollIntoView({block:'start'});form.querySelector('textarea,select')?.focus()},adopt:async address=>{if(!halt()&&new URL(address).protocol==='https:'){revoke(job.id);state.approved=new URL(address).origin;state.route=await digest(address);schedule(0)}},email,title:job.title,accepts:address=>Date.now()<applyUntil&&address&&new URL(address).origin===state.origin})
+   controllers.set(id,{channel,learned:()=>{if(['Needs Information','Waiting for Information'].includes(state.phase)&&!saving&&!form.querySelector('textarea:focus,select:focus')&&![...form.querySelectorAll('textarea,select')].some(n=>n.value))schedule(100)},changed,child,close,focus:()=>{root.scrollIntoView({block:'start'});form.querySelector('textarea,select')?.focus()},adopt:async address=>{if(!halt()&&new URL(address).protocol==='https:'){revoke(job.id);state.approved=new URL(address).origin;state.route=await digest(address);schedule(0)}},email,title:job.title,accepts:address=>Date.now()<applyUntil&&address&&new URL(address).origin===state.origin})
    save(key,state)
  }
  function changed(event,destination){
@@ -200,8 +216,9 @@ async function launch(item,app,email,attach,restore=false){
      attempted()
      return
    }
+   if(event==='redirect'&&Date.now()<applyUntil){applyOrigin=destination;return}
    if(event==='apply'){applyOrigin=destination;applyUntil=Date.now()+20000;return}
-   if(event==='navigation'){epoch++;invalidate();changes=0;form.replaceChildren();settling='';lastStep=''}
+   if(event==='navigation'){epoch++;invalidate();changes=0;settles=0;form.replaceChildren();settling='';lastStep=''}
    if(saving&&event==='changed')return
    if(halt())return
    if(event==='changed'&&++changes>36){set('Needs Information','Frequent changes. Use Retry when the page settles.');return}
@@ -268,16 +285,17 @@ async function launch(item,app,email,attach,restore=false){
      }
      state.route=fingerprint;state.origin=url.origin
      const scan=await run(tab,observeApplication,channel)
+     if(scan.login&&settles++<25)schedule(2000)
      if(!active())return
      if(scan.login||!scan.ready&&!(scan.review&&walked.size)){
        form.replaceChildren()
-       if(!scan.login&&automaticLaunch&&await advance(tab,'apply',active))return
+       if(!scan.login&&automaticLaunch&&!manualApply&&await advance(tab,'apply',active))return
        set(scan.login?'Waiting for Login':'Waiting for Apply',scan.login?'Complete sign-in or verification on site.':'Click Apply on the posting.')
        return
      }
      set('Autofilling')
      const flow=session(app,tab,email,job,active,tab.url)
-     const result=await flow.process({attach,refresh:true})
+     const result=await withSlot(()=>flow.process({attach,refresh:true}))
      if(!active())return
      transient=0
      result.filled.unshift(...history)
@@ -285,6 +303,9 @@ async function launch(item,app,email,attach,restore=false){
      const issues=result.request.issues||[]
      const blocked=skipped||issues.length||result.request.fields.some(f=>f.required)
      const unresolved=blocked||left&&!approved.has(job.id)
+     if(issues.some(issue=>issue.startsWith('Waiting for upload'))&&settles++<25){
+       set('Detecting Form','Waiting for upload or pending fields.');schedule(1000);return
+     }
      if(!blocked&&automaticLaunch){
        const fingerprint=JSON.stringify([tab.url,scan.step,result.request.fields.map(f=>f.label)])
        if(settling!==fingerprint||result.filled.length){
@@ -316,18 +337,19 @@ async function launch(item,app,email,attach,restore=false){
  }
  const action=(label,fn)=>{const b=control(actions,label,fn);b.className='secondary';return b}
  action('View application',async()=>{if(state.tab)await chrome.tabs.update(state.tab,{active:true})})
- const pause=action('Pause',()=>{
+ const pause=action('Pause',async()=>{
    revoke(job.id);epoch++;invalidate();state.paused=!state.paused
    pause.textContent=state.paused?'Resume':'Pause'
    if(state.paused)set('Paused')
+   else if(!state.tab)await open()
    else{set('Autofilling');schedule(0)}
  })
  action('Retry',async()=>{
    if(localStorage.getItem(lock))throw Error('Verify the previous submission on site.')
-   walked.clear();settles=0;state.paused=false;state.cancelled=false;pause.textContent='Pause';attempts=changes=0
+   walked.clear();state.walked=[];settles=0;state.paused=false;state.cancelled=false;pause.textContent='Pause';attempts=changes=0
    await open()
  })
- action('Fill current tab',async()=>{
+ action('Autofill Current Tab',async()=>{
    if(!state.tab||state.phase==='Submitted'||localStorage.getItem(lock))return
    const tab=await chrome.tabs.get(state.tab)
    if(!tab.url)throw Error('Open the employer tab and click Glide to grant temporary access.')
@@ -343,22 +365,31 @@ async function launch(item,app,email,attach,restore=false){
    await api(app,'job',{url:job.url,kind:'applied',expectedUser:email})
    invalidate();epoch++;set('Submitted')
  })
+ // Browser restarts can recycle numeric tab IDs. Verify the saved route first.
+ async function previousTab(id){
+   if(!id)return null
+   const tab=await chrome.tabs.get(id).catch(()=>null)
+   if(!tab?.url||controllers.has(id)&&controllers.get(id).channel!==channel)return null
+   return samePosting(target,tab.url)||state.route===await digest(tab.url)?tab:null
+ }
  async function open(){
    await lockTask(key,async()=>{
      const existing=read(key)
      const id=existing?.tab||state.tab
-     let tab=id?await chrome.tabs.get(id).catch(()=>null):null
+     let tab=await previousTab(id)
      if(!tab&&chrome.tabs.query){
        const available=await chrome.tabs.query({url:originsFor(job.url)})
        tab=available.find(t=>t.url&&samePosting(target,t.url)&&!controllers.has(t.id))
      }
      await api(app,'job',{url:job.url,title:job.title,company:job.company,kind:'draft',expectedUser:email})
      if(!tab){
+       walked.clear();state.walked=[];delete state.route;delete state.approved
+       set('Opening')
        tab=await chrome.tabs.create({url:target,active:false})
      }
      state.cancelled=false
      track(tab.id)
-     set('Autofilling','Opening application')
+     set('Detecting Form')
    })
    await check()
  }
@@ -369,16 +400,23 @@ async function launch(item,app,email,attach,restore=false){
    revoke(job.id)
    pause.textContent=state.paused?'Resume':'Pause'
    set(state.paused?'Paused':'Cancelled')
-   if(state.tab)track(state.tab)
+   if(await previousTab(state.tab))track(state.tab)
+   else{state.tab=null;save(key,state)}
    return
  }
- if(restore&&state.tab){
+ if(restore&&await previousTab(state.tab)){
    track(state.tab)
    try{await check()}catch(e){fail(e)}
    return
  }
  await open()
 }
+chrome.webNavigation?.onCreatedNavigationTarget.addListener(({sourceTabId,tabId})=>{
+ setTimeout(()=>controllers.get(sourceTabId)?.child(tabId),200)
+})
+chrome.webNavigation?.onCommitted.addListener(e=>{
+ if(e.frameId===0&&e.transitionQualifiers.includes('server_redirect'))controllers.get(e.tabId)?.changed('redirect',new URL(e.url).origin)
+})
 chrome.tabs.onUpdated?.addListener((id,delta)=>{
  if(delta.status==='loading'||delta.url)controllers.get(id)?.changed('navigation')
  if(delta.status==='complete')controllers.get(id)?.changed('complete')
@@ -406,7 +444,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    for(const c of controllers.values())c.learned()
    return
  }
- if(message.kind==='requestApproval'&&sender.url===chrome.runtime.getURL?.('background.js')){
+ if(!manualApply&&message.kind==='requestApproval'&&sender.url===chrome.runtime.getURL?.('background.js')){
    chrome.tabs.getCurrent().then(t=>{if(t.id===message.tabId&&!approved.size)requestApproval()})
    return
  }
@@ -424,11 +462,13 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
  const c=controllers.get(sender.tab?.id)
  if(c&&sender.frameId===0&&message.channel===c.channel)c.changed(message.kind,message.destination)
 })
-let automaticLaunch=false
+let automaticLaunch=false,manualApply=false
 async function main(){
  const payload=JSON.parse(decodeURIComponent(location.hash.slice(1)))
  const automatic=Array.isArray(payload.attach)
  automaticLaunch=automatic
+ manualApply=payload.manualApply===true
+ limit=Math.min(10,Math.max(1,parseInt(payload.parallel)||4))
  const ids=[...new Set(payload.ids||payload)]
  const app=(await chrome.tabs.query({url:'http://127.0.0.1/*'})).find(t=>t.url===base)
  if(!app)throw Error('Keep your Glide dashboard open.')
@@ -438,7 +478,7 @@ async function main(){
  $('#moreDocs').hidden=!user.profile.coverLetter&&!user.profile.transcript
  const sessionKey='batch-'+await digest(JSON.stringify([user.email,ids]))
  const previous=read(sessionKey)
- const promptOnOpen=payload.auto&&performance.getEntriesByType?.('navigation')?.[0]?.type==='navigate'
+ const promptOnOpen=!manualApply&&payload.auto&&performance.getEntriesByType?.('navigation')?.[0]?.type==='navigate'
  if(automatic){
    $('#pdf').hidden=true;$('#moreDocs').hidden=true
    const names=payload.attach.filter(k=>['resume','coverLetter','transcript'].includes(k))
@@ -451,10 +491,10 @@ async function main(){
      const job=await api(app,'detail',{id,expectedUser:user.email})
      add(root,'h2',job.title+' · '+job.company)
      if(job.id!==id||user.records.some(r=>r.kind==='applied'&&samePosting(r.url,job.url))||items.some(i=>samePosting(i.job.url,job.url)))throw Error('Already applied or listing changed.')
-     const target=applicationURL(job.url),site=new URL(target)
+     const target=manualApply?job.url:applicationURL(job.url),site=new URL(target)
      if(site.port||site.hostname==='localhost'||site.hostname.endsWith('.local')||/^[\d.]+$|^\[/.test(site.hostname))throw Error('Use a public employer website.')
      add(root,'small',originsFor(job.url).map(o=>o.slice(0,-2)).join(' / ')+' · '+job.location)
-     const note=add(root,'p','Waiting')
+     const note=add(root,'p','Queued')
      note.className='status'
      items.push({job,root,note,target})
    }catch(e){add(root,'p',e.message)}
@@ -469,7 +509,7 @@ async function main(){
      const attach=automatic?payload.attach:restore?previous.attach:[...($('#pdf input').checked?['resume']:[]),...($('#moreDocs input').checked?['coverLetter','transcript']:[])]
      save(sessionKey,{attach})
      itemsForApproval=items
-     auto.hidden=false
+     auto.hidden=manualApply
      if(promptOnOpen)await requestApproval()
      start.hidden=true;stop.hidden=false;$('#pdf input').disabled=true
      const pending=items.slice()
@@ -482,13 +522,14 @@ async function main(){
          status.textContent=++count+' of '+items.length+' checked'
        }
      }
-     await Promise.all(Array.from({length:4},worker))
+     await Promise.all(Array.from({length:limit},worker))
      stop.hidden=true
      status.textContent+=' · '+(stopped?'Queue stopped.':'Review the results below.')+' Automatic submission requires approval.'
      stopped=false
    }catch(e){status.textContent=e.message;start.disabled=false}
  }
  if(!items.length)return
+ if(manualApply)status.textContent=items.length+' roles. Click Apply where needed. Review each form before sending.'
  const origins=[...new Set(items.flatMap(i=>originsFor(i.job.url)))]
  const granted=await chrome.permissions.contains?.({origins})
  start.onclick=()=>begin(!!previous,granted)

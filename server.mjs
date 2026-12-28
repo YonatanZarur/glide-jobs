@@ -1,12 +1,11 @@
-import {extraFields,documents,mappingKeys} from './extension/profile.js'
+import {extraFields,documents,mappingKeys,repeats} from './extension/profile.js'
 import {googleUser} from './firebase.mjs'
 import http from 'node:http'
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {Vault,fail} from './vault.mjs'
 import {employer,jobs,loadCache,refresh,refreshing,lastUpdate,questions,search,identity,jobURL} from './jobs.mjs'
-import {settings,optionsFor,classify,accumulate} from './match.mjs'
-import {clean,resolve,specific} from './answers.mjs'
+import {clean,resolve,specific,interpret} from './answers.mjs'
 
 const port=Number(process.env.PORT||4317)
 const host='127.0.0.1:'+port
@@ -32,7 +31,7 @@ function current(state){
     const matches=search({...profile,year:''},state).filter(j=>Date.parse(j.posted)>Math.max(seen,now-7*86400000)&&!records.some(r=>r.id===j.id))
     if(matches.length)notices.push({title:'New matches',text:matches.length+' new roles match your preferences',time:now})
   }
-  return {email,profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},records,answers,notices,seen}
+  return {email,profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},records,answers,notices,seen,lastBatch:state.lastBatch}
 }
 function saveProfile(state,b){
   const p={...state.profile}
@@ -47,6 +46,11 @@ function saveProfile(state,b){
       if(raw.length>5242880||raw.subarray(0,5).toString()!=='%PDF-')fail('Choose a PDF up to 5 MB.')
       p[key]={name:str(b[key].name,150),data:raw.toString('base64')}
     }else if(b['remove'+key[0].toUpperCase()+key.slice(1)])delete p[key]
+  }
+  for(const [kind,keys] of Object.entries(repeats)){
+    const rows=b[kind]??state.profile[kind]??[]
+    if(!Array.isArray(rows)||rows.length>30)fail('Use up to 30 entries per section.')
+    p[kind]=rows.map(row=>Object.fromEntries(Object.keys(keys).map(k=>[k,str(row[k],2000)]))).filter(row=>Object.values(row).some(Boolean))
   }
   if(b.customLabel&&b.customValue)saveAnswers(state,[{label:b.customLabel,value:b.customValue}])
   state.profile=p
@@ -83,11 +87,17 @@ function remember(state,b,kind){
 }
 function handle(state,action,b){
   switch(action){
+    case 'queue':{
+      if(!Array.isArray(b.ids)||b.ids.length>20000||b.ids.some(id=>!jobs.has(id)))fail('Refresh the job list before saving this batch.')
+      state.lastBatch=[...new Set(b.ids)]
+      return {lastBatch:state.lastBatch}
+    }
     case 'profile':saveProfile(state,b);break
     case 'answer':saveAnswers(state,[b]);break
     case 'forget':state.answers=state.answers.filter(a=>a.uid!==b.uid);break
     case 'seen':state.seen=Date.now();break
     case 'remove':
+      state.lastBatch=state.lastBatch?.filter(id=>id!==b.id)
       state.records=state.records.filter(r=>r.id!==b.id)
       state.answers=state.answers.filter(a=>a.scope!==b.id)
       break
@@ -101,7 +111,7 @@ function handle(state,action,b){
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
-      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),prediction:b.predictions?.[index],ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
       const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers?.length){
         const allowed=select().filter(f=>!f.manual&&!f.document&&(!f.value||b.answers.some(a=>a.label===f.label&&a.correct)))
@@ -111,7 +121,7 @@ function handle(state,action,b){
       r.missing=plan.filter(f=>!f.value).map(f=>f.label||'Unlabeled field')
       const files={}
       if(b.fill)for(const f of plan)if(f.document&&f.value&&b.documents?.includes(f.document))files[f.document]=state.profile[f.document]
-      return {files,aiHost:settings()?new URL(settings().url).hostname:null,account:state.email,plan,record:r,resume:b.fill&&!b.documents&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
+      return {files,account:state.email,plan,record:r,resume:b.fill&&!b.documents&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
     }
     default:fail('Unknown action.',404)
   }
@@ -135,7 +145,7 @@ async function api(req,res,action){
   }
   if(action==='logout'){vault.close(token);cookie('');return {}}
   const session=vault.session(token)
-  const state=session?vault.read(session):null
+  let state=session?vault.read(session):null
   if(b.expectedUser!==undefined&&b.expectedUser!==state?.email)fail('Account changed. Refresh this page.',409)
   if(action==='me'){
     if(b.forAutofill&&state){
@@ -160,22 +170,18 @@ async function api(req,res,action){
   if(action==='detail')return jobs.get(b.id)||fail('Listing no longer available.',404)
   if(!state)fail('Sign in to Glide and try again.',401)
   if(action==='delete'){vault.delete(session);cookie('');return {}}
-  if(action==='match'){
-    const id=identity(link(b.url))
-    const r=state.records.find(r=>r.id===id)
-    if(!r||r.kind!=='draft'||state.email!==b.account)fail('Reopen this application.',409)
-    const config=settings()
-    const field=b.field
-    if(!config||!field?.required||!r.missing?.includes(field.label)||!resolve(field,state.profile,state.answers,id,r.company)?.unrecognized)return {suggestion:null,usage:r.usage}
-    const options=optionsFor(field,state,id)
-    const result=await classify(field.label,options,config)
-    if(!result)return {suggestion:null,usage:r.usage}
+  if(action==='match')fail('External matching is disabled.',409)
+  if(action==='prepare'){
+    if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
+    const confirmed=new Set(state.answers.map(a=>clean(a.label)))
+    b.predictions=[]
+    for(const input of b.fields){
+      const f={...input,label:str(input.label,1000),prediction:undefined}
+      const predict=!confirmed.has(clean(f.label))&&(f.required||state.profile.scope==='all')&&!['file','input_file'].includes(f.type)
+      b.predictions.push(predict?await interpret(f):null)
+    }
     if(vault.session(token)!==session)fail('Sign in again.',401)
-    const fresh=vault.read(session),record=fresh.records.find(x=>x.id===id)
-    if(!record)fail('Application removed.',409)
-    const usage=accumulate(record,result.usage)
-    vault.save(session,fresh)
-    return {usage,suggestion:record.kind==='draft'?result.suggestion:null}
+    state=vault.read(session)
   }
   if(action==='lookup'){
     const url=link(b.url),id=identity(url),j=jobs.get(id),record=state.records.find(r=>r.id===id)

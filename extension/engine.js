@@ -1,5 +1,5 @@
 import {lookupOptions} from './choices.js'
-import {documents} from './profile.js'
+import {documents,mappingKeys} from './profile.js'
 import {resolve,fieldInfo} from './answers.js'
 import {inspectForm} from './form.js'
 
@@ -59,7 +59,7 @@ export function samePosting(a,b){
  }catch{return false}
 }
 export function privateQuestion(label){
- return /\b(gender|race|ethnic\w*|hispanic|latino|self.identif\w*|veteran|disabilit\w*|pronouns?|sexual|religion|health|birth|medical|criminal|salary|compensation|citizenship|nationality|demographic\w*)\b/i.test(label)
+ return /\b(gender|race|ethnic\w*|hispanic|latino|self.identif\w*|veteran|disabilit\w*|pronouns?|sexual|religion|health|birth|medical|criminal|salary|compensation|citizenship|nationality|visa status|security clearance|demographic\w*)\b/i.test(label)
 }
 export function automatic(plan,attach=false){
  return plan.filter(f=>f.value&&!f.manual&&(!f.document&&!f.resume||attach===true&&f.resume||Array.isArray(attach)&&attach.includes(f.document))&&!privateQuestion(f.label)&&
@@ -105,17 +105,31 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      const remote=result.plan.find(r=>r.index===index)
      const local=resolve({...f,index},profile,fresh.answers,result.record.id,result.record.company)
      if(!local||local.manual)return local
-     const chosen=local.value||local.localOnly||local.document?local:remote||local
+     const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
      const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
      return {...chosen,part:f.part,alternatives,required:f.required}
    }).filter(Boolean)
+   result.links=Object.fromEntries(mappingKeys.filter(k=>typeof profile[k]==='string'&&profile[k]).map(k=>[k,profile[k]]))
    return result
  }
  const fill=async (fields,result)=>{
    if(!fields.length)return []
    active()
    const files=Object.fromEntries(fields.filter(f=>f.document).map(f=>[f.document,result.files?.[f.document]||(f.resume?result.resume:null)]))
-   const {done}=await run(tab,inspectForm,url,fields,files)
+   const host=new URL(url).hostname
+   const store=chrome.storage?.local
+   const strategies=new Map()
+   for(const f of fields.filter(f=>f.type==='lookup')){
+     const kind=fieldInfo(f,context.profile).name
+     if(!kind||!store)continue
+     const key='lookup:'+host+':'+kind
+     const method=(await store.get(key))[key]
+     strategies.set(f.index,key)
+     f.strategy=method==='open-first'?'open-first':'type-first'
+   }
+   active()
+   const {done,used={}}=await run(tab,inspectForm,url,fields,files)
+   if(store)for(const [index,key] of strategies)if(!done.includes(index))await store.remove(key)
    if(!done.length)return []
    await new Promise(r=>setTimeout(r,260))
    active()
@@ -125,11 +139,16 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    await new Promise(r=>setTimeout(r,360))
    active()
    const settled=await run(tab,inspectForm,url,menus,null,{verify:true})
-   return verified.done.filter(index=>!menus.some(f=>f.index===index)||settled.done.includes(index))
+   const confirmed=verified.done.filter(index=>!menus.some(f=>f.index===index)||settled.done.includes(index))
+   if(store)for(const [index,key] of strategies){
+     if(confirmed.includes(index)&&used[index])await store.set({[key]:used[index]})
+     else await store.remove(key)
+   }
+   return confirmed
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null
-   const identity=f=>f.part?f.label+' ('+f.part+')':f.label
+   const identity=f=>[f.context,f.label,f.ordinal,f.part].filter(Boolean).join(' · ')
    const filled=[],attempted=new Map(),failures=new Map()
    let request,result
    for(let pass=0;pass<6;pass++){
@@ -174,5 +193,5 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    if(retry.length)done.push(...await fill(retry,result))
    return approved.filter(f=>done.includes(f.index))
  }
- return {process,answer,match:(request,field)=>call('match',{...request,account:email,field})}
+ return {process,answer}
 }

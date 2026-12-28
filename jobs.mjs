@@ -92,7 +92,7 @@ export function normalize(j,s){
   return {id:identity(url),url,title,slug:s.slug,sector:s.sector,company:names[s.slug]||j.company_name||s.slug[0].toUpperCase()+s.slug.slice(1),location,description,type,mode,min:annual?min:0,max:annual?max:0,sponsor,years,level:intern?'Student':graduate||/\b(junior|jr|associate|analyst i)\b/i.test(title)?'Entry level':senior?'Senior':'Other',graduate,posted:j.first_published||j.publishedAt||j.updated_at,deadline:j.application_deadline?.slice(0,10)||deadlineFromText(description)}
 }
 export let jobs=new Map(), refreshing=false, lastUpdate=0
-const cache='.data/listings.gz'
+const cache=process.env.GLIDE_CACHE||'.data/listings.gz'
 export function loadCache(){
   if(fs.existsSync(cache))try{
     const data=JSON.parse(gunzipSync(fs.readFileSync(cache)))

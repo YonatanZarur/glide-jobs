@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Open and fill selected applications. Review individually or approve automatic submission for one batch.",
   "action": {
     "default_popup": "popup.html",
@@ -9,7 +9,9 @@
   },
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "webNavigation",
+    "storage"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"

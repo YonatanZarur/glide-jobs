@@ -16,7 +16,7 @@ export function navigation(url,mode='inspect',expected=''){
  const controls=all('input:not([type=hidden],[type=submit],[type=button]),select,textarea,[role=combobox]').filter(e=>!e.closest('nav,footer,[role=search],form[role=search]')&&!e.disabled)
  const menuLinks=all('[role=menuitem],.dropdown-menu a,[role=menu] a').filter(e=>/^(apply now|apply manually|apply for this (job|position)|apply with resume)$/i.test(caption(e))&&!e.closest('form'))
  const apply=buttons.filter(e=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|i['’]m interested)$/i.test(caption(e))&&!e.form&&!e.closest('form'))
- const next=buttons.filter(e=>/^(?:next(?: step)?|continue(?: to (?:next step|review|application))?|save (?:and|&) continue|review(?: application)?|proceed to review)$/i.test(caption(e))&&!e.closest('nav')&&!e.hasAttribute('formaction'))
+ const next=buttons.filter(e=>!/submit|finish|finalize|consent|accept|agree|certif/i.test(e.getAttribute('aria-label')||'')&&/^(?:next(?: step| page| section)?|go to (?:the )?next step|proceed|continue(?: to (?:next step|review|application))?|save (?:and|&) (?:continue|next)|review(?: application)?|proceed to review)$/i.test(caption(e))&&!e.closest('nav')&&!e.hasAttribute('formaction'))
  const submit=buttons.filter(e=>/^submit (?:my )?application$/i.test(caption(e)))
  const step=clean(document.querySelector('[aria-current=step],h2,h1')?.innerText)
  const kind=mode==='apply'?'apply':'next'
@@ -31,6 +31,9 @@ export function navigation(url,mode='inspect',expected=''){
  const signature=JSON.stringify([url,step,dropdown,caption(b),dest?.href,...controls.map(n=>[n.id,n.name,n.type,n.getAttribute('aria-label'),n.labels?.[0]?.innerText?.slice(0,90)])])
  if(docs.some(doc=>/\bby (?:clicking|selecting|continuing|proceeding|applying)[^.]{0,120}\b(agree|consent|acknowledge|certify|authorize)\b/i.test(doc.body?.innerText||'')))return {blocked:'Review the agreement on site'}
  if(kind==='next'){
+   const description=[b.name,b.id,b.title,b.getAttribute('aria-label'),b.getAttribute('data-automation-id'),b.getAttribute('href')].join(' ')
+   if(/submit|complete application|finish|finalize|consent|accept|agree|certif|sign in|log in/i.test(description)||b.form&&b.type==='submit'&&!/next|continue|proceed|review/i.test([b.name,b.value].join(' ')))return {blocked:'Check the final action on site'}
+   if(all('[aria-busy=true],progress:not([value]),[role=combobox][aria-expanded=true]').length)return {blocked:'Waiting for pending fields'}
    if(submit.length||b.form&&new URL(b.form.action).origin!==location.origin||!controls.length||b.form&&controls.every(c=>c.form!==b.form)||dest&&dest.origin!==location.origin)return {blocked:'Check the next step on site'}
    if(error||controls.some(e=>e.validity?.valid===false)||all('form :invalid').length)return {blocked:'Check required fields or validation errors on site'}
  }

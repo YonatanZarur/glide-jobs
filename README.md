@@ -4,7 +4,14 @@ Glide is a local job search and application assistant. Explore live employer pos
 
 ## Run locally
 
-Use Node.js 24 or newer. No package installation or API key is required.
+Use Node.js 24 or newer. Core matching needs no API key or package installation. For local semantic matching, run these commands once in the project folder. The model installer uses curl and verifies the pinned files before saving them in `.data/minilm/`.
+
+```sh
+npm ci --ignore-scripts
+npm run model
+```
+
+Start the local server after installation or an update.
 
 ```sh
 node server.mjs
@@ -24,11 +31,11 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 
 ## Multiple applications
 
-1. Open **Suggested** and select individual jobs or **Select All**. Check which saved documents to attach. Sites can collect information immediately.
-2. Choose **Auto-apply** and confirm the listed companies and jobs to authorize automatic submission for this batch. Choose **Autofill** for individual review instead. Allow Chrome access when prompted. Keep Glide and the queue open.
-3. Glide follows supported Apply and Next buttons. Answer missing questions in the queue. **Save and fill answers** also updates other waiting applications when a reusable answer matches. Use **View application** for sign-in, verification or an unsupported control.
-4. Only compatible final forms qualify. A changed website needs separate approval. Use **Stop automatic submission** to revoke outstanding approvals. Reloading the queue also revokes them. Glide checks for a receipt and locks uncertain attempts against retries. Verify uncertain results with the employer.
-5. Glide blocks jobs marked applied and guards against repeat queue submissions in this Chrome profile. It cannot identify every repost, external submission or alternate URL. Removing a record deletes its server-side lock and job-specific answers.
+1. In **Find jobs** or **Suggested**, select roles individually or use **Select All**. Choose 1–10 concurrent jobs and the documents to attach. Sites can collect data when a field changes.
+2. Choose **Autofill**. Allow Chrome access to the selected sites. Keep the signed-in Glide tab and application queue open. Click **Apply** on job descriptions when prompted. Glide follows the form into a new tab or redirect. A new domain may need another permission or a check of the destination.
+3. Handle login or verification on the employer page. Use **Link to a profile field** or save an answer in the queue to resolve the same question elsewhere. Review employer-specific answers separately. Use **Autofill Current Tab** only after checking the destination.
+4. Review before sending. Use **Pause**, **Resume**, **Retry** or **Cancel** per job. After restarting, sign back in and choose **My jobs → Reopen last batch**. This uses review mode without new attachments. Missing tabs may reopen at the listing. Check uploaded documents and steps again. Expired listings may be unavailable.
+5. **Open Apply for me** enables supported automatic Apply clicks. The separate **Auto-apply** action can submit compatible final forms after explicit batch approval. Use **Stop automatic submission** to revoke outstanding approvals. Reloading the queue revokes them. Check uncertain receipts directly with the employer. Removing a record deletes its job-specific answers.
 
 ## Scope and limitations
 
@@ -42,17 +49,25 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 
 The server binds to IPv4 loopback only. Accounts are local to this installation. Account files in `.data/users` are encrypted independently using AES-256-GCM with a password-derived key from scrypt (N=131072, r=8, p=1). The file name is a hash of the normalized email address. Legacy passwords cannot be recovered. Google-linked profiles use a per-user key derived from a local installation secret and Firebase UID. Keep the entire private data directory safe, including google.key. Losing it prevents decryption. Google authentication requires internet access and the configured Firebase project. Removing local data does not remove the Firebase identity. Sessions expire after eight hours or on server restart. Signing out removes the current session key. Sign out between users, especially on a shared machine.
 
-The extension requests temporary access to the active page and loopback access for the signed-in app tab. The queue requests optional HTTPS site access for selected hosts and attempts to revoke it after the last queue tab closes. The extension keeps no persistent copy of answers. It retains a local hash of the account and posting ID after a submission attempt to prevent automatic retries, even if the outcome is unknown. Clearing extension data removes this protection. Employer links and application data are stored locally. Employer boards receive requests for public postings. The unencrypted job cache contains public listing data. No profile files or cache should be committed.
+The extension requests temporary access to the active page and loopback access for the signed-in app tab. The queue requests optional HTTPS site access for selected hosts and attempts to revoke it after the last queue tab closes. The extension keeps queue progress, route hashes, host permissions and successful dropdown methods separately from answers. The encrypted account stores the most recent batch IDs. It retains a local hash of the account and posting ID after a submission attempt to prevent automatic retries, even if the outcome is unknown. Clearing extension data removes this protection. Employer links and application data are stored locally. Employer boards receive requests for public postings. The unencrypted job cache contains public listing data. No profile files or cache should be committed.
 
 Use My profile to edit or remove data, replace a résumé, delete saved answers or delete the account. Account deletion removes the local vault and revokes its sessions. It cannot erase system backups or information already given to employers. The app does not protect against a compromised computer, privileged local users, or someone using an unlocked browser. It has not been audited for public hosting.
 
 
-## Autofill and token accounting
+## Local matching and tests
 
-The extension uses ordinary JavaScript for scanning, choice selection, file handling, review and fill. The server resolves exact questions and curated aliases. Job-only answers are scoped to a posting. Explicitly mark any other contextual answers job-only. Only the queue can request submission, following individual review or explicit batch approval. After updates, reload Glide Autofill in Chrome’s extension manager.
+Glide checks form context, rules, confirmed mappings, aliases and spelling locally. For unresolved eligible labels, the local server can compare embeddings against example questions with quantized all-MiniLM-L6-v2 via ONNX Runtime. The model identifies a possible profile field. Only saved data and explicit user input supply answers. In-memory caches are bounded and cleared on server restart. Missing model files leave rule-based matching available. The former external matcher is disabled. Older records may retain historical usage counts.
 
-AI is off by default. To opt in, set GLIDE_AI_URL to a trusted HTTPS Chat Completions endpoint or an HTTP endpoint on 127.0.0.1, GLIDE_AI_MODEL to the model identifier and GLIDE_AI_KEY if required. Supply GLIDE_INPUT_PER_MILLION and GLIDE_OUTPUT_PER_MILLION as USD prices per million tokens. Keep secrets in the server environment only.
+After updating the code, restart the server, reload the unpacked extension at `chrome://extensions` and refresh the Glide dashboard. For isolated testing, stop the regular server to free port 4317, install the dependencies above, then run the following commands. Browser tests use temporary accounts and mock employer sites. They require OpenSSL and Playwright Chromium.
 
-Only pressing **Suggest match** for an unresolved required field attempts a model call. It sends the unknown label and up to 24 reusable question labels, which can themselves contain personal text. It does not send saved values or files. A model can only point to an existing value. Review the suggestion and explicitly choose it or enter an answer yourself. A newly approved reusable answer will match the same question locally in future.
+```sh
+npx playwright install chromium
+node --test
+npm run e2e
+node qa/browser.mjs
+GLIDE_AUTO=1 node qa/browser.mjs
+GLIDE_DECLINE=1 node qa/browser.mjs
+GLIDE_CHECK_PERMISSIONS=1 node qa/browser.mjs
+```
 
-My jobs and the extension show cumulative attempts and reported tokens per posting. Estimates use the configured flat rates and exclude special discounts. Failed calls with missing usage and unpriced calls are marked incomplete or unknown. Counts cover only Glide's optional matcher, not development or browser work.
+The separate `node qa/public.mjs` smoke check reads public forms in a clean browser. It does not fill or submit them. See [PROGRESS.md](PROGRESS.md) for test scope and limitations.

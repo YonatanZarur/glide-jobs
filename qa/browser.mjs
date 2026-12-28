@@ -158,6 +158,7 @@ try{
  await app.reload()
  await click(app,'Suggested')
  for(const k of ['resume','coverLetter','transcript'])await app.locator('[data-doc="'+k+'"]').check()
+ await app.locator('#openApply').check()
  await click(app,auto||decline?'Auto-apply to 14':'Autofill 14 roles')
  await wait(()=>q=browser.pages().find(p=>p.url().includes('batch.html')),'queue did not open')
  q.setDefaultTimeout(5000)

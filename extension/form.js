@@ -4,6 +4,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  if(location.href!==expectedURL||location.protocol!=='https:')return {error:'Page changed. Reopen Glide.'}
  const entries=[]
  const issues=[]
+ const blocks=new Map()
+ if(document.documentElement&&!mode.verify){
+   for(const el of document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]')){
+     if(el.checkVisibility({visibilityProperty:true})&&el.innerText.trim()&&!/^(success|saved|uploaded)/i.test(el.innerText.trim()))issues.push('Check validation on the site.')
+   }
+   if([...document.querySelectorAll('form [aria-busy=true],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
+ }
  const adp=location.hostname==='recruiting.adp.com'
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
  const visible=e=>!e.disabled&&!e.readOnly&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
@@ -150,7 +157,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(!visible(frame)||/captcha|analytics|advert/i.test(frame.title))continue
      try{
        const doc=frame.contentDocument
-       if(doc&&doc.location.origin===location.origin)nodes.push(...doc.querySelectorAll(controls))
+       if(doc&&(doc.location.origin===location.origin||doc.URL==='about:srcdoc'))nodes.push(...doc.querySelectorAll(controls))
        else if(/application|jobs?|apply|careers/i.test(frame.title+' '+frame.src))issues.push('Open the embedded form directly.')
      }catch{issues.push('Embedded form needs separate access.')}
    }
@@ -210,7 +217,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const matchesLookup=(s,f)=>[f.value,...(f.alternatives||[])].some(v=>norm(s)===norm(v))
  // Keep the attempt budget in the isolated document across popup, queue and observer rescans.
  const cache=globalThis.__glideSelections??={attempts:new Map(),committed:new WeakMap()}
- const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.label,f.type,f.value])
+ const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.ordinal,f.label,f.type,f.value])
  const prompt=e=>e.closest('[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]')
  const selected=e=>{
    const node=prompt(e)?.querySelector('[data-automation-id=selectedItem],[data-automation-id=selectedItemList] [data-automation-id=promptOption],.select__single-value,[class*="-singleValue"],[class*="-multiValue"],.select2-selection__rendered')
@@ -226,7 +233,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const committed=(e,f)=>{
    const chip=selected(e),hidden=model(e)
    if(e.getAttribute('aria-expanded')==='true'||e.getAttribute('aria-invalid')==='true')return false
-   if(hidden&&!hidden.value)return false
+   if(hidden&&(!hidden.value||cache.committed.get(e)!==hidden.value))return false
    if(chip)return matchesLookup(txt(chip),f)
    if(hidden&&hidden.value)return matchesLookup(e.value,f)||!e.value&&cache.committed.get(e)===hidden.value
    return matchesLookup(e.value,f)&&cache.committed.get(e)===e.value
@@ -239,6 +246,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if(node.isConnected)node.click()
  }
  const finish=async done=>{
+   const used={}
    for(const {e,f} of dropdowns){
      try{
      if(location.href!==expectedURL||!e.isConnected||!visible(e)||getLabel(e)!==f.label||e.type==='submit')continue
@@ -258,6 +266,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const type=value=>{set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}))}
        const phrase=attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
        e.focus()
+       const openFirst=(f.strategy==='open-first')!==!!attempts
+       used[f.index]=openFirst?'open-first':'type-first'
+       if(openFirst&&e.getAttribute('aria-expanded')!=='true'){
+         fire(e,'mousedown')
+         e.click()
+         e.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))
+       }
        type(phrase)
        try{
          for(let i=0;i<22;i++){
@@ -269,12 +284,14 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
            if(!exact.length&&i>=2)exact.push(...options.filter(o=>matchesLookup(txt(o),f)))
            if(exact.length>1)break
            if(exact.length!==1||unsafe(exact[0])||exact[0].getAttribute('aria-disabled')==='true')continue
+           const optionID=exact[0].getAttribute('data-value')||exact[0].getAttribute('data-id')
            choose(exact[0])
            for(let j=0;j<12;j++){
              await delay(65)
              if(!e.isConnected)break
              const hidden=model(e),chip=selected(e)
              if(e.getAttribute('aria-expanded')==='true'||hidden&&!hidden.value)continue
+             if(hidden&&optionID&&hidden.value!==optionID)break
              if(!chip&&!hidden&&(!matchesLookup(e.value,f)||choicesFor(e).some(o=>o.ownerDocument&&visible(o))))continue
              if(chip&&!matchesLookup(txt(chip),f))break
              cache.committed.set(e,hidden?.value||e.value)
@@ -308,7 +325,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      }else close()
      }catch{continue}
    }
-   return {done}
+   return Object.keys(used).length?{done,used}:{done}
  }
  // ADP places the required marker on a section heading. Several unrelated
  // questions may share an empty name and the same "Decline" caption.
@@ -424,15 +441,28 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if((!lookup(e)&&!custom(e)&&!['text','email','tel','url','number','textarea','date','month','radio','file','checkbox','select-multiple','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
    const required=!!dateParts.get(e)?.required||e===resumeInput||group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
    if(!label||label.length>1000||e.type==='file'&&e.accept&&!e.accept.split(',').some(a=>['.pdf','application/pdf','*/*'].includes(a.trim().toLowerCase())))manual=true
-   const context=txt(e.closest('fieldset,[role=group],section')?.querySelector('legend,h2,h3')).slice(0,150)
-   entries.push({e,group,context,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
+   const box=e.closest('fieldset,[role=group],section,[data-section]')
+   const education=location.hostname.endsWith('.greenhouse.io')&&e.id?.match(/^(?:school|degree|discipline|(?:start|end)-(?:year|month))--(\d+)$/)
+   const context=education?'Education '+(Number(education[1])+1):(box?.getAttribute?.('data-section')||txt(box?.querySelector('legend,h2,h3'))).slice(0,150)
+   const category=/education|academic|university|college/i.test(context)?'education':/employment|work experience|work history/i.test(context)?'employment':''
+   let ordinal=0
+   if(category){
+     if(!blocks.has(category))blocks.set(category,new Set())
+     const boxes=blocks.get(category)
+     boxes.add(box)
+     const explicit=Number(context.match(/(?:#|\s)(\d+)\s*$/)?.[1]||0)
+     ordinal=explicit?explicit-1:[...boxes].indexOf(box)+(/previous|prior/i.test(context)?1:0)
+   }
+   const hint=(e.getAttribute('aria-describedby')?.split(/\s+/).map(id=>txt(byId(e,id))).join(' ')?.trim()||e.placeholder||'').slice(0,300)
+   const attributes=[e.name,e.id,e.autocomplete,e.getAttribute('data-automation-id')].filter(Boolean).join(' ').slice(0,250)
+   entries.push({e,group,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
    }catch{issues.push('Unreadable control')}
  }
  if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
     !entries.some(f=>f.type==='file'&&f.required&&/resume/i.test(f.label))){
    entries.push({label:'Resume',type:'resume-card',required:true,manual:true,choices:[]})
  }
- const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label&&x.part===f.part).length>1}))
+ const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part).length>1}))
  if(!instructions){
    const scan={fields,...posting(),url:location.href,issues}
    const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick)
@@ -457,7 +487,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const done=[]
  if(mode.verify){
    for(const f of instructions){
-     const found=entries.filter(x=>x.label===f.label&&x.part===f.part&&x.type===f.type&&(x.context||'')===(f.context||''))
+     const found=entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part&&x.type===f.type&&(x.context||'')===(f.context||''))
      if(found.length!==1)continue
      const {e,group}=found[0]
      if(!e.isConnected||e.getAttribute('aria-invalid')==='true'||e.validity?.valid===false&&!(f.type==='lookup'&&selected(e)))continue
@@ -476,10 +506,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  for(const f of instructions){
    try{
    // Earlier answers may have removed controls or revealed new ones.
-   const same=x=>x.label===f.label&&x.part===f.part&&x.type===f.type&&x.required===f.required&&(!f.context||(x.context||'')===(f.context||''))
+   const same=x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part&&x.type===f.type&&x.required===f.required&&(!f.context||(x.context||'')===(f.context||''))
    const at=fields[f.index]&&same(fields[f.index])?f.index:fields.findIndex(same)
    const entry=entries[at],current=fields[at]
-   if(!entry||current.manual||!f.value||current.label!==f.label||current.type!==f.type||current.required!==f.required||(f.type!=='dropdown'&&f.type!=='lookup'&&JSON.stringify(current.choices)!==JSON.stringify(f.choices)))continue
+   if(!entry||current.manual||f.manual||f.hint!==undefined&&current.hint!==f.hint||f.attributes!==undefined&&current.attributes!==f.attributes||!f.value||current.label!==f.label||current.type!==f.type||current.required!==f.required||(f.type!=='dropdown'&&f.type!=='lookup'&&JSON.stringify(current.choices)!==JSON.stringify(f.choices)))continue
    let {e,group}=entry
    if(f.type==='dropdown'||f.type==='lookup'){dropdowns.push({e,f});continue}
    if(e.type!==f.type||!e.isConnected||location.href!==expectedURL||e.disabled||e.readOnly)continue

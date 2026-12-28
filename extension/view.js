@@ -20,11 +20,11 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
  summary(form,filled)
  const cardHelp='Click SELECT on the résumé card and reopen Glide while Your Desktop is visible.'
  if(!result){add(form,'p','No empty accessible fields. Check the current step or open the application directly.');return}
- const {plan,record,aiHost}=result
+ const {plan,record}=result
  const meter=add(form,'small')
  function report(u={}){
    const cost=u.missing||u.unpriced?'cost unknown':'$'+(u.cost||0).toFixed(6)+' estimated'
-   meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+(aiHost?'Only “Suggest match” uses AI.':'All matching is local.')
+   meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+'Matching runs locally.'
  }
  report(record.usage)
  if(request.issues?.length)add(form,'p',request.issues.join(' · '))
@@ -64,20 +64,23 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
    add(label,'span','Only for this job')
    remember.onchange=()=>{local.disabled=!!f.localOnly||!remember.checked}
    remember.onchange()
-   if(aiHost&&f.unrecognized&&!privateQuestion(f.label)&&!f.choices.length){
-     const ask=add(row,'button','Suggest match · uses AI')
-     ask.type='button'
-     add(row,'small','Sends question labels only to '+aiHost+'.')
-     ask.onclick=async()=>{
-       ask.disabled=true
-       try{
-         const {suggestion,usage}=await flow.match(request,f)
-         report(usage)
-         if(!suggestion){add(row,'p','No confident match.');return}
-         const accept=add(row,'button','Use '+suggestion.label+' · '+suggestion.value)
-         accept.type='button'
-         accept.onclick=()=>{input.value=suggestion.value;check.checked=true;input.dataset.mapping=suggestion.key||'';input.dataset.mappingValue=suggestion.value;accept.remove()}
-       }catch(e){add(row,'p',e.message)}
+   if(f.unrecognized&&!privateQuestion(f.label)&&!f.choices.length&&Object.keys(result.links||{}).length){
+     const link=add(row,'button','Link to a profile field')
+     link.type='button'
+     link.onclick=()=>{
+       link.remove()
+       const menu=add(row,'select')
+       menu.setAttribute('aria-label','Link '+f.label)
+       menu.add(new Option('Choose a profile field',''))
+       for(const [key,value] of Object.entries(result.links)){
+         const suggested=key===f.prediction?.key&&f.prediction.score>=.63
+         menu.add(new Option((suggested?'Suggested · ':'')+key+' — '+value.slice(0,70),key))
+       }
+       menu.onchange=()=>{
+         const value=result.links[menu.value]||''
+         input.value=value;input.dataset.mappingValue=value;input.dataset.mapping=menu.value
+         check.checked=!!value;remember.checked=true
+       }
      }
    }
    inputs.push({f:f.failed?{...f,value:''}:f,check,input,local,remember})

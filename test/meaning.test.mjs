@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {resolve} from '../answers.mjs'
-import {optionsFor,classify} from '../match.mjs'
 const p={authorized:'Yes',sponsorNow:'No',sponsorFuture:'Yes',sponsorship:'Yes',gradDate:'2028-05-17',first:'Ana',forCompany:'Orbit',priorEmployment:'No',school:'School A',relocation:'No'}
 function answer(label,extra={},company='Mock',profile=p,answers=[]){
  return resolve({label,required:true,...extra},profile,answers,'job',company)
@@ -33,10 +32,7 @@ test('an approved learned mapping reads the current value and never calls AI',as
  const label='Academic home institution?'
  const answers=[{label,mapping:'school',scope:'',value:'Old school'}]
  assert.equal(answer(label,{},'Mock',p,answers).value,p.school)
- const options=optionsFor({label,required:true},{answers,profile:p},'job')
- let calls=0
- await classify(label,options,{model:'mock'},()=>{calls++})
- assert.equal(calls,0)
+ assert.equal(answer(label,{},'Mock',{...p,school:'Updated University'},answers).value,'Updated University')
 })
 test('application captions reuse explicit profile details and reject unrelated variants',()=>{
  const values={...p,degree:'BS',city:'Cambridge',state:'MA',sponsorship:'No'}
