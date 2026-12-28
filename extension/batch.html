@@ -34,6 +34,8 @@ main:has(#attention:checked) article:not(.attention){display:none}
 <div><button id="start" disabled>Fill selected applications</button><button class="secondary" id="stop" hidden>Stop queue</button></div>
 </header>
 <label class="filter"><input id="attention" type="checkbox"> Show only jobs that need me <span id="counts"></span></label>
+<div id="totals" aria-live="polite"></div>
+<div id="shared" hidden><h2>Shared questions</h2><p>Save one reusable answer to your answer library. Check the companies before filling.</p></div>
 <div id="queue"></div>
 </main>
 <script type="module" src="batch.js"></script>

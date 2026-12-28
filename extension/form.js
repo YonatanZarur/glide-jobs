@@ -7,15 +7,17 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const entries=[]
  const issues=[]
  const blocks=new Map()
+ const adapter=globalThis.__glideAdapter||{}
+ const combine=(...sels)=>sels.filter(Boolean).join(',')
  const gate=globalThis.__glideGate?.()
  if(gate?.login)return {error:'Finish sign-in or verification on the employer site before filling.'}
  if(document.documentElement&&!mode.verify){
-   for(const el of document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]')){
+   for(const el of document.querySelectorAll(combine('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]',adapter.error))){
      if(!gate?.skip(el)&&el.checkVisibility({visibilityProperty:true})&&el.innerText.trim()&&!/^(success|saved|uploaded)/i.test(el.innerText.trim()))issues.push('Check validation on the site.')
    }
    if([...document.querySelectorAll('form [aria-busy=true],form select:disabled[required],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
  }
- const adp=location.hostname==='recruiting.adp.com'
+ const adp=adapter.id==='adp'||location.hostname==='recruiting.adp.com'
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
  const visible=e=>!e.disabled&&!e.readOnly&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
  const territory=e=>e.tagName==='BUTTON'&&e.type!=='submit'&&e.closest('[role=group][aria-label],[role=group][aria-labelledby]')&&(/^select (?:one|an option)[. …]*$/i.test(txt(e))||mode.verify&&instructions?.some(f=>f.type==='dropdown'&&txt(e)===f.value))
@@ -114,13 +116,21 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    return found?(required?'Resume*':'Resume'):''
  }
  const fileWrapper=e=>{
-   const box=e.closest('[data-automation-id=file-upload-drop-zone],.file-upload,.file-upload-wrapper,.upload-or-paste,fieldset,[role=group]')
+   const box=e.closest(combine(adapter.field,'[data-automation-id=file-upload-drop-zone],.file-upload,.file-upload-wrapper,.upload-or-paste,fieldset,[role=group]'))
    return box&&box.querySelectorAll('input[type=file]').length===1&&visible(box)?box:null
  }
  const getLabel=e=>{
    if(e===resumeInput)return 'Resume'
    if(e.type==='file'){const cv=resumePrompt(e);if(cv)return cv}
    let raw=tidy(basicLabel(e))
+   if(!raw||/^(?:search|select one|search for items|attach|upload|type to search)$/i.test(raw)){
+     const wrapper=adapter.field&&e.closest(adapter.field)
+     const isolated=wrapper&&wrapper.querySelectorAll('input:not([type=hidden]),textarea,select').length<=1
+     const key=wrapper?.getAttribute('data-automation-id')?.replace(/^formField-/,'')||e.name
+     const known=adapter.names&&Object.hasOwn(adapter.names,key)&&adapter.names[key]
+     const captionNode=isolated&&adapter.label&&wrapper.querySelector(adapter.label)
+     raw=(captionNode&&caption(captionNode))||known||raw
+   }
    if(e.tagName==='BUTTON'&&custom(e)&&(!raw||placeholder(raw))){
      raw=groupLabel(e.closest('[role=group]'))||raw
    }
@@ -141,9 +151,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    if(!raw||placeholder(raw)||!raw.replace(star,'').trim())raw=nearby(e).caption
    if(e.tagName==='INPUT'&&lookup(e)&&(!raw||/^(?:search|type to search|select one|select an option|search for items)$/i.test(raw))){
-     const group=e.closest('[data-automation-id^="formField-"],.form-group,.field')
+     const group=e.closest(combine(adapter.field,'[data-automation-id^="formField-"],.form-group,.field'))
      const heading=group?.querySelector('label,[data-automation-id=formLabel],legend')
      if(heading&&group.querySelectorAll('input:not([type=hidden])').length===1)raw=caption(heading)
+   }
+   if(!raw&&e.type!=='file'){
+     const row=e.closest?.('[role=group][aria-labelledby],[role=group][aria-label],fieldset')
+     if(row?.querySelectorAll?.('input:not([type=hidden]),textarea,select').length===1)raw=groupLabel(row)||txt(row.querySelector('legend'))
    }
    if(!raw&&e.type!=='file'){
      const hint=hints[e.autocomplete?.split(' ').pop()]
@@ -152,10 +166,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    raw=raw.replace(/\s+is required[.!]?(?=\s*[*＊✱✳]?\s*$)/i,'')
    raw=tidy(raw.replace(/[\uf069✱✳]/g,'*'))
-   if(location.hostname==='jobs.lever.co'){
+   if(adapter.id==='lever'||location.hostname==='jobs.lever.co'){
      raw=raw.replace(/^(resume\s*\/\s*cv|current location)\s*\*.*/i,'$1*')
    }
-   if(/^(?:job-)?boards\.greenhouse\.io$/.test(location.hostname)&&/^country\s*\*?$/i.test(raw)&&e.closest('.phone-input,.phone-input__country,.phone-input__country-select,[class*=phone-input]'))raw='Phone country'+(star.test(raw)?'*':'')
+   if((adapter.id==='greenhouse'||/^(?:job-)?boards\.greenhouse\.io$/.test(location.hostname))&&/^country\s*\*?$/i.test(raw)&&e.closest('.phone-input,.phone-input__country,.phone-input__country-select,[class*=phone-input]'))raw='Phone country'+(star.test(raw)?'*':'')
    if(/^state[ *:]*$/i.test(raw)&&adp&&/contact information/i.test(document.body.innerText))raw='State of residence'
    if(e.type!=='file'||!/^((attach|upload)( file)?)?$/i.test(raw))return raw
    const group=fileWrapper(e)
@@ -182,8 +196,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      company:typeof company==='string'&&company.trim()?tidy(company).slice(0,150):location.hostname}
  }
  const dateParts=new Map()
- const roots=[document]
- if(document.documentElement){
+ const roots=gate?.roots||[document]
+ if(!gate&&document.documentElement){
    for(const root of roots)for(const n of root.querySelectorAll('*'))if(n.shadowRoot)roots.push(n.shadowRoot)
  }
  const nodes=roots.flatMap(root=>[...root.querySelectorAll(controls)])
@@ -192,6 +206,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(!visible(frame)||/captcha|analytics|advert/i.test(frame.title))continue
      try{
        const doc=frame.contentDocument
+       if(roots.includes(doc))continue
        if(doc&&(doc.location.origin===location.origin||doc.URL==='about:srcdoc'))nodes.push(...doc.querySelectorAll(controls))
        else if(/application|jobs?|apply|careers/i.test(frame.title+' '+frame.src))issues.push('Open the embedded form directly.')
      }catch{issues.push('Embedded form needs separate access.')}
@@ -212,7 +227,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    return e.closest?.('[data-automation-id^="formField-"],.k-dropdown,.form-group')?.querySelector('[role=listbox]:not([aria-haspopup]),ul.k-list')
  }
- const choicesIn=list=>[...(list?.querySelectorAll('[role=option],li.k-item,[data-automation-id=promptOption]')||[])]
+ const choicesIn=list=>[...(list?.querySelectorAll(combine('[role=option],li.k-item,[data-automation-id=promptOption]',adapter.option))||[])]
    .filter(n=>n.getAttribute('aria-disabled')!=='true'&&!n.disabled&&tidy(txt(n))&&!placeholder(txt(n)))
  const choicesFor=e=>choicesIn(menu(e))
  const delay=ms=>new Promise(r=>setTimeout(r,ms))
@@ -264,7 +279,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  cache.ids??=new Map()
  const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id,e.getAttribute('aria-controls')])
  const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.ordinal,f.label,f.type,f.value])
- const prompt=e=>e.closest('[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]')
+ const prompt=e=>e.closest(combine(adapter.field,'[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]'))
  const selected=e=>{
    const node=prompt(e)?.querySelector('[data-automation-id=selectedItem],[data-automation-id=selectedItemList] [data-automation-id=promptOption],.select__single-value,[class*="-singleValue"],[class*="-multiValue"],.select2-selection__rendered')
    return node&&tidy(txt(node))&&!placeholder(txt(node))?node:null
@@ -308,7 +323,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value')?.set
        if(!set)continue
        const doc=e.ownerDocument||document
-       const selector='[role=option],[data-automation-id=promptOption],li.ui-menu-item'
+       const selector=combine('[role=option],[data-automation-id=promptOption],li.ui-menu-item',adapter.option)
        const before=new Set([...doc.querySelectorAll(selector)].filter(visible))
        const type=value=>{set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}))}
        const phrase=attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
@@ -454,7 +469,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if(/protected veteran/i.test(page))identify('Voluntary self-identification as a protected veteran',['I am a protected veteran','I am not a protected veteran','I choose not to self identify'])
  }
  const lookup=e=>e.tagName==='INPUT'&&['text','search'].includes(e.type)&&
-   (e.matches('[role=combobox],[aria-autocomplete=list],[data-automation-id=searchBox]')||
+   (e.matches(combine('[role=combobox],[aria-autocomplete=list],[data-automation-id=searchBox]',adapter.lookup))||
     e.closest('[data-automation-id=multiSelectContainer],[data-automation-id=multiSelectInputContainer]'))
  const seen=new Set()
  for(const e of nodes){
@@ -521,9 +536,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if((!lookup(e)&&!custom(e)&&!['text','email','tel','url','number','textarea','date','month','radio','file','checkbox','select-multiple','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
    const required=!!dateParts.get(e)?.required||e===resumeInput||group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
    if(!label||label.length>1000||e.type==='file'&&e.accept&&!e.accept.split(',').some(a=>['.pdf','application/pdf','*/*'].includes(a.trim().toLowerCase())))manual=true
-   const box=e.closest('fieldset,[role=group],section,[data-section]')
-   const education=location.hostname.endsWith('.greenhouse.io')&&e.id?.match(/^(?:school|degree|discipline|(?:start|end)-(?:year|month))--(\d+)$/)
-   const context=education?'Education '+(Number(education[1])+1):(box?.getAttribute?.('data-section')||txt(box?.querySelector('legend,h2,h3'))).slice(0,150)
+   const academic=adapter.education&&e.closest(adapter.education)
+   const employment=adapter.employment&&e.closest(adapter.employment)
+   const box=academic||employment||e.closest('fieldset,[role=group],section,[data-section]')
+   // Include already populated sections so later scans keep the same ordinal.
+   const index=sel=>[...e.getRootNode().querySelectorAll(sel)].filter(n=>!n.closest('[hidden],[inert],[aria-hidden=true]')).indexOf(box)+1
+   const education=(adapter.id==='greenhouse'||location.hostname.endsWith('.greenhouse.io'))&&e.id?.match(/^(?:school|degree|discipline|(?:start|end)-(?:year|month))--(\d+)$/)
+   const context=academic?'Education '+index(adapter.education):employment?'Work Experience '+index(adapter.employment):education?'Education '+(Number(education[1])+1):(box?.getAttribute?.('data-section')||txt(box?.querySelector('legend,h2,h3'))).slice(0,150)
    const category=/education|academic|university|college/i.test(context)?'education':/employment|work experience|work history/i.test(context)?'employment':''
    let ordinal=0
    if(category){
@@ -535,7 +554,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    const hint=(e.getAttribute('aria-describedby')?.split(/\s+/).map(id=>txt(byId(e,id))).join(' ')?.trim()||e.placeholder||'').slice(0,300)
    const attributes=[e.name,e.id,e.autocomplete,e.getAttribute('data-automation-id')].filter(Boolean).join(' ').slice(0,250)
-   entries.push({e,group,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
+   const component=[adapter.id||'universal',e.tagName,e.getAttribute('role'),!!e.getAttribute('aria-controls'),!!model(e),!!e.closest('[data-automation-id=multiSelectContainer]')].join('/')
+   entries.push({e,group,component,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
    }catch{issues.push('Unreadable control')}
  }
  if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
@@ -554,6 +574,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      })
      globalThis.__glideBasics=basics
    }
+   if(globalThis.__glidePage)globalThis.__glidePage.unanswered=fields
    const scan={fields,...posting(),url:location.href,issues}
    const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick)
    if(!pending.length)return scan

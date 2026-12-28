@@ -1,0 +1,15 @@
+import recruitee from './recruitee.js'
+import adp from './adp.js'
+import jobvite from './jobvite.js'
+import bamboohr from './bamboohr.js'
+import successfactors from './successfactors.js'
+import taleo from './taleo.js'
+import oracle from './oracle.js'
+import icims from './icims.js'
+import smartrecruiters from './smartrecruiters.js'
+import workday from './workday.js'
+import greenhouse from './greenhouse.js'
+import lever from './lever.js'
+import ashby from './ashby.js'
+// Data only. Chrome copies these into its isolated world when observing a new page.
+export const platforms=[workday,greenhouse,lever,ashby,smartrecruiters,icims,oracle,taleo,successfactors,bamboohr,jobvite,adp,recruitee]

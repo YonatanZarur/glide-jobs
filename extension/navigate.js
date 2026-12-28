@@ -2,25 +2,29 @@
 export function navigation(url,mode='inspect',expected=''){
  if(location.href!==url)return {blocked:'Page changed'}
  const visible=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden=true]')&&e.checkVisibility({visibilityProperty:true,opacityProperty:true})&&e.getBoundingClientRect().width>1&&e.getBoundingClientRect().height>0
+ const adapter=globalThis.__glideAdapter||{}
+ const combine=(...s)=>s.filter(Boolean).join(',')
  const gate=globalThis.__glideGate?.()
  if(gate?.login)return {blocked:'Sign in or verify on site'}
  const frames=[...document.querySelectorAll('iframe')].filter(n=>visible(n)&&n.contentDocument?.location.origin===location.origin)
- const docs=[document,...frames.map(e=>e.contentDocument)]
- for(const root of docs)for(const n of root.querySelectorAll('*'))if(n.shadowRoot)docs.push(n.shadowRoot)
+ const docs=gate?.roots||[document,...frames.map(e=>e.contentDocument)]
+ if(!gate)for(const root of docs)for(const n of root.querySelectorAll('*'))if(n.shadowRoot)docs.push(n.shadowRoot)
  const all=s=>docs.flatMap(doc=>[...doc.querySelectorAll(s)].filter(n=>visible(n)&&!gate?.skip(n)))
  const clean=s=>String(s||'').replace(/[\ue000-\uf8ff›»→]/g,'').replace(/\s+/g,' ').trim()
  const caption=e=>clean(e.innerText||e.value||e.getAttribute('aria-label')||e.title)
- const buttons=all('a[href],button,[role=button],input[type=submit],input[type=button]').filter(e=>!e.closest('footer,[role=menu],[role=listbox],aside,form[role=search]'))
- const receipt=all('h1,h2,h3,[role=status],[data-automation-id=confirmationMessage]').some(e=>/^(?:thank you for (?:your application|applying)|(?:your )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|we (?:have )?received your application)(?:[.!\s]|$)/i.test(caption(e)))
+ const buttons=all('a[href],button,[role=button],input[type=submit],input[type=button]').filter(e=>(!e.closest('footer')||e.closest('form')||adapter.next&&e.matches(adapter.next))&&!e.closest('[role=menu],[role=listbox],aside,form[role=search]'))
+ const receipt=all(combine('h1,h2,h3,[role=status],[data-automation-id=confirmationMessage]',adapter.receipt)).some(e=>/^(?:thank you for (?:your application|applying)|(?:your )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|we (?:have )?received your application)(?:[.!\s]|$)/i.test(caption(e)))
  if(receipt||mode==='receipt')return {receipt}
  if(!gate&&all('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]').some(e=>!e.closest('.grecaptcha-badge')))return {blocked:'Sign in or verify on site'}
- const error=all('[aria-invalid=true],[role=alert],.field-error,.validation-error,[data-automation-id=inputError]').find(e=>e.getAttribute('aria-invalid')==='true'||caption(e))
+ const error=all(combine('[aria-invalid=true],[role=alert],.field-error,.validation-error,[data-automation-id=inputError]',adapter.error)).find(e=>e.getAttribute('aria-invalid')==='true'||caption(e))
  const controls=all('input:not([type=hidden],[type=submit],[type=button]),select,textarea,[role=combobox]').filter(e=>!e.closest('nav,footer,[role=search],form[role=search]')&&!e.disabled)
  const menuLinks=all('[role=menuitem],.dropdown-menu a,[role=menu] a').filter(e=>/^(apply now|apply manually|apply for this (job|position)|apply with resume)$/i.test(caption(e))&&!e.closest('form'))
  const apply=buttons.filter(e=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test(caption(e))&&!e.form&&!e.closest('form'))
  const next=buttons.filter(e=>!/submit|finish|finalize|consent|accept|agree|certif/i.test(e.getAttribute('aria-label')||'')&&/^(?:next(?: step| page| section)?|go to (?:the )?next step|proceed|continue application|save (?:and|&) proceed to (?:the )?(?:following|next) section|continue(?: to (?:next step|review|application))?|save (?:and|&) (?:continue|next)|review(?: application)?|proceed to review)$/i.test(caption(e))&&!e.closest('nav')&&!e.hasAttribute('formaction'))
- const submit=buttons.filter(e=>/^submit (?:my )?application$/i.test(caption(e)))
- const step=clean((document.querySelector('[aria-current=step]')||document.querySelector('h2')||document.querySelector('h1'))?.innerText)
+ const step=clean((all(adapter.step||'[aria-current=step]')[0]||all('[aria-current=step]')[0]||all('h2')[0]||all('h1')[0])?.innerText)
+ const workdayReview=adapter.id==='workday'&&/^review(?: (?:your )?application)?$/i.test(step)
+ const submit=buttons.filter(e=>/^submit (?:my )?application$/i.test(caption(e))||
+   workdayReview&&e.matches(adapter.next)&&/^submit$/i.test(caption(e)))
  const kind=mode==='apply'?'apply':'next'
  const menuButtons=apply.filter(e=>e.getAttribute('aria-haspopup')==='true'||e.getAttribute('aria-haspopup')==='menu'||e.matches('[data-toggle=dropdown],.dropdown-toggle'))
  const pool=kind==='apply'?(menuLinks.length?menuLinks:menuButtons.length===apply.length&&apply.every(e=>caption(e)===caption(apply[0]))?apply.slice(0,1):apply):next
@@ -28,9 +32,14 @@ export function navigation(url,mode='inspect',expected=''){
  const b=unique&&pool[0]
  if(!b){
    const ambiguous=pool.length>1||submit.length>1
-   const pending=all('[aria-busy=true],progress:not([value]),[role=combobox][aria-expanded=true]').length
+   const pending=all(combine('[aria-busy=true],progress:not([value]),[role=combobox][aria-expanded=true]',adapter.busy)).length
    const final=!ambiguous&&submit.length===1&&!error&&!pending&&!submit[0].disabled&&
      submit[0].getAttribute('aria-disabled')!=='true'&&!controls.some(e=>e.validity?.valid===false)
+   if(!final&&!ambiguous&&kind==='next'){
+     const actions=buttons.filter(e=>e.closest('form')&&!e.disabled&&!e.matches('a,[aria-haspopup]')).map(caption)
+       .filter(s=>s&&/^[a-zA-Z ’-]{3,70}$/.test(s)).slice(-3)
+     if(actions.length)return {ambiguous,final,actions}
+   }
    return {ambiguous,final}
  }
  const dropdown=menuButtons.includes(b)
@@ -42,7 +51,7 @@ export function navigation(url,mode='inspect',expected=''){
  if(kind==='next'){
    const description=[b.name,b.id,b.title,b.value,b.getAttribute('onclick')?.match(/(?:requestSubmit|submit(?:Application)?)\s*\(/i)?.[0],b.getAttribute('aria-label'),b.getAttribute('data-automation-id'),b.getAttribute('href')].join(' ')
    if(/submit|complete application|finish|finalize|consent|accept|agree|certif|sign in|log in/i.test(description)||b.type==='submit'&&(/(?:submit|finalize|finish|send)(?:[-_/?.]|$)/i.test(b.form?.getAttribute('action')||'')||/^(?:review(?: (?:your )?application)?|final review)$/i.test(step)))return {blocked:'Check the final action on site'}
-   if(all('[aria-busy=true],progress:not([value]),[role=combobox][aria-expanded=true]').length)return {blocked:'Waiting for pending fields'}
+   if(all(combine('[aria-busy=true],progress:not([value]),[role=combobox][aria-expanded=true]',adapter.busy)).length)return {blocked:'Waiting for pending fields'}
    if(submit.length||b.form&&new URL(b.form.action).origin!==location.origin||!controls.length||b.form&&controls.every(c=>c.form!==b.form)||dest&&dest.origin!==location.origin)return {blocked:'Check the next step on site'}
    if(error||controls.some(e=>e.validity?.valid===false)||all('form :invalid').length)return {blocked:'Check required fields or validation errors on site'}
  }

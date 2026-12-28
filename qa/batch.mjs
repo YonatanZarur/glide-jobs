@@ -10,9 +10,10 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 import {gzipSync} from 'node:zlib'
 import {normalize} from '../jobs.mjs'
+const platforms=process.argv.includes('--platforms')
 const unfamiliar=process.argv.includes('--unfamiliar')
-const regress=unfamiliar||process.argv.includes('--regression')
-const {fixtures,moreFixtures,profile,html,verify}=await import(unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
+const regress=platforms||unfamiliar||process.argv.includes('--regression')
+const {fixtures,moreFixtures,profile,html,verify}=await import(platforms?'./platforms.mjs':unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'glide-batch-'))
 const localPort=String(23000+Math.floor(Math.random()*16000))
 const ext=path.join(temp,'ext'),base='http://127.0.0.1:'+localPort+'/',cache=path.join(temp,'cache.gz')
@@ -53,7 +54,7 @@ const start=Date.now(),outgoing=new Set(),errors=[]
 try{
  await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('Test port unavailable')})])
  const launchBrowser=async()=>{
-   ctx=await chromium.launchPersistentContext(path.join(temp,'browser'),{channel:'chromium',headless:true,args:['--ignore-certificate-errors-spki-list='+fingerprint,'--no-proxy-server','--host-resolver-rules=MAP jobs.test 127.0.0.1:'+port+', MAP other.test 127.0.0.1:'+port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-timer-throttling']})
+   ctx=await chromium.launchPersistentContext(path.join(temp,'browser'),{channel:'chromium',headless:true,args:['--ignore-certificate-errors-spki-list='+fingerprint,'--no-proxy-server','--host-resolver-rules=MAP jobs.test 127.0.0.1:'+port+', MAP other.test 127.0.0.1:'+port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--renderer-process-limit=6']})
    ctx.setDefaultTimeout(7000)
 
    await ctx.route('**/*',async route=>{

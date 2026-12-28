@@ -1,3 +1,5 @@
+import {memoryKeys,strategy,record} from './memory.js'
+import {platforms} from './platforms/index.js'
 import {observeApplication} from './watch.js'
 import {lookupOptions} from './choices.js'
 import {documents,mappingKeys} from './profile.js'
@@ -6,6 +8,7 @@ import {inspectForm} from './form.js'
 
 export const base='http://127.0.0.1:4317/'
 export async function run(tab,func,...args){
+ if(func===observeApplication)args=[args[0],args[1]||false,platforms]
  const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func,args})
  if(!r?.result||r.result.error)throw Error(r?.result?.error||'Unable to read this page. Reopen Glide.')
  return r.result
@@ -69,14 +72,21 @@ export function automatic(plan,attach=false){
 export function selectedItems(items){
  return items.filter(i=>i.check.checked&&(i.f.value||i.input?.value.trim()))
 }
+// Coalesce concurrent reads only. Never cache the active account after a request.
+const reads=new Map()
+function sharedRead(key,fn){
+ if(!reads.has(key))reads.set(key,fn().finally(()=>reads.delete(key)))
+ return reads.get(key)
+}
 export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report=()=>{},channel=''){
  const url=tab.url
  const active=()=>{if(!guard())throw Error('Paused')}
  const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
+ const methods=new Map()
  let context,attachments=[]
  const scan=async quick=>{
    if(!job&&!context)await run(tab,observeApplication,null)
-   context??=await call('me',{})
+   context??=await sharedRead(JSON.stringify([app.id,email]),()=>call('me',{}))
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
    if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
    const request=await run(tab,inspectForm,url,null,null,{quick,all:!['links','required'].includes(context.profile.scope),channel})
@@ -110,7 +120,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      if(!local||local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
      const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
-     return {...chosen,kind:fieldInfo(f,profile).name,part:f.part,alternatives,required:f.required}
+     return {...chosen,component:f.component,kind:fieldInfo(f,profile).name,part:f.part,alternatives,required:f.required}
    }).filter(Boolean)
    result.links=Object.fromEntries(mappingKeys.filter(k=>typeof profile[k]==='string'&&profile[k]).map(k=>[k,profile[k]]))
    return result
@@ -125,32 +135,38 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    for(const f of fields.filter(f=>f.type==='lookup')){
      const kind=fieldInfo(f,context.profile).name
      if(!kind||!store)continue
-     const key='lookup:'+host+':'+kind
-     const method=(await store.get(key))[key]
-     strategies.set(f.index,key)
-     f.strategy=method==='open-first'?'open-first':'type-first'
+     const keys=memoryKeys(host,f.component||'universal',kind)
+     const key=keys[0]
+     if(!methods.has(key))methods.set(key,await strategy(store,keys))
+     strategies.set(f.index,{keys,kind})
+     f.strategy=methods.get(key)
+   }
+   const learn=async confirmed=>{
+     for(const [index,{keys,kind}] of strategies){
+       if(!used[index])continue
+       const success=confirmed.includes(index)
+       await record(store,keys,used[index],success)
+       // Preserve the v1.9 strategy indicator for older clients.
+       if(success)await store.set({['lookup:'+host+':'+kind]:used[index]}).catch(()=>{})
+     }
+     return confirmed
    }
    active()
    report(fields.some(f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type))?'WAITING_FOR_OPTIONS':'FILLING_FIELDS',fields)
    const {done,used={}}=await run(tab,inspectForm,url,fields,files,{channel})
    active()
    report('VERIFYING_FIELDS',fields.filter(f=>done.includes(f.index)))
-   if(store)for(const [index,key] of strategies)if(!done.includes(index))await store.remove(key)
-   if(!done.length)return []
+   if(!done.length)return learn([])
    await new Promise(r=>setTimeout(r,260))
    active()
    const verified=await run(tab,inspectForm,url,fields.filter(f=>done.includes(f.index)),null,{verify:true})
    const menus=fields.filter(f=>['dropdown','lookup','select-one','select-multiple'].includes(f.type)&&verified.done.includes(f.index))
-   if(!menus.length)return verified.done
+   if(!menus.length)return learn(verified.done)
    await new Promise(r=>setTimeout(r,360))
    active()
    const settled=await run(tab,inspectForm,url,menus,null,{verify:true})
    const confirmed=verified.done.filter(index=>!menus.some(f=>f.index===index)||settled.done.includes(index))
-   if(store)for(const [index,key] of strategies){
-     if(confirmed.includes(index)&&used[index])await store.set({[key]:used[index]})
-     else await store.remove(key)
-   }
-   return confirmed
+   return learn(confirmed)
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null

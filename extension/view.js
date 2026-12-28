@@ -39,6 +39,7 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
    if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
    if(f.value&&!f.failed){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    if(f.failed)add(row,'p','The site did not accept '+f.value+'. Correct it here or choose the option on site.')
+   if(f.suggestion&&f.choices.includes(f.suggestion))add(row,'small','Possible match from local model · '+f.suggestion+'. Choose only if correct.')
    const input=add(row,f.choices.length?'select':'textarea')
    input.setAttribute('aria-label',f.label)
    if(f.choices.length){

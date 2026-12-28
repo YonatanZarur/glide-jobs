@@ -1,19 +1,39 @@
-# Glide 1.9.0
+# Glide 1.10.0
 
-## Reproduction and fixes
+## Changes
 
-- Chromium on c2f8b49 cleared a three-second university query at ~2.0 s, moved to Degree, then retried University. The queue also showed Ready for Review with no recognized final action and blocked intermediate submit-type buttons. The reproduction did not show a false employer receipt.
-- extension/state.js, batch.js, navigate.js, watch.js and submit.js now gate review and receipt transitions, observe same-URL changes, allow verified intermediate actions, retry once after repaired validation and check visible review summaries against saved verification hashes. Queue progress and recovery controls survive reloads. The server and dashboard support correcting an Applied record with duplicate-risk confirmation in the queue.
-- extension/engine.js and form.js serialize tab interactions, wait for registered selections, recheck after blur and rerender, and bound retries. choices.js, answers.js, intent.js and profile.js add geographic, academic and optional-field handling. Prior explicit scope limits still apply. Local MiniLM recommends field names only.
+- Kept the v1.9 state machine, verification and approval flow. Added 13 declarative ATS adapters under extension/platforms with shared observation, form handling, navigation and fallback in watch.js, form.js and navigate.js. Preserve detection across same-page replacements, re-evaluate redirects and ignore chat widgets.
+- engine.js, memory.js, shared.js and batch.js share concurrent profile reads, learn verified interaction methods separately from answers, consolidate reusable requests and show batch totals. Ambiguous questions and unrecognized actions pause for the applicant.
+- match.mjs and advice.mjs share and cache local embeddings. The Mac launcher uses compatible Node when the app-signed runtime cannot load ONNX. recommend.mjs, resume-worker.mjs, jobs.mjs, server.mjs and public/app.js add local résumé matching, eligibility warnings, editable preferences and score explanations. Fixed score clicks opening job details.
 
-## Verification
+## Local verification
 
-- Run node --test, npm run regression, npm run e2e and the three qa/browser.mjs modes in README. qa/reproduce.mjs isolates the search timing. Use temporary profiles and local mock employers only.
-- 35/35 Node tests passed. Existing 64 + 10 queue fixtures passed including full browser restart. Both 14-site browser modes and permission checks passed with zero submissions.
-- All 15 requested scenarios in the 20-job Playwright regression passed. 18 reached review automatically. Two stopped for missing answers or unclear navigation and resumed after intervention. The suite also checked pause across reload, status correction, duplicate protection and a conflicting final summary.
-- Known fields 46/46, recognized optional fields 11/11, dropdowns 17/17, intermediate transitions 8/8 including one repaired validation retry. Incorrect matches 0/46. Zero premature reviews or completions, loops, external AI calls or submissions observed. Mean launch to first review or hold 4.18 s. Concurrent wall time to first checks 9.53 s. Search delays 100, 500, 1000, 3000 and 5000 ms plus randomized step and dependency delays. qa/controls.mjs covers portal keyboard selection, virtual scrolling, React-style chips, wrong IDs and cancellation.
-- Five separate unfamiliar forms in qa/unfamiliar.mjs had 15 known and five intentionally unanswerable prompts. The previous matcher with MiniLM scored 8/15, current rules alone 7/15, current local model plus rules 12/15. Browser mean 1.58 s to clarification, zero incorrect answers. Cached public question audit 121/123 known across 266 occurrences, zero wrong. This audit overlaps earlier development data.
+Run the README test commands with Node 24 and the optional model installed. Browser tests use synthetic applicants. No real applications submitted.
 
-## Remaining limits and next step
+- 42 Node tests. The 20-job regression verified 46/46 known values, 11/11 optional, 17/17 menus and 8/8 intermediate transitions. Zero wrong values, loops, premature reviews, external AI requests or submissions. Mean launch to review or hold was 4.29 s. The original three-second school lookup registered ID 42 before Degree.
+- The 64 + 10 queue suite (4.52 s mean first check in the initial batch) covers isolated failures, restart, learning and duplicate prevention. Two 14-job browser modes and a permission test cover selection, match explanations, registered fields and approval dismissal. The controls suite checks rejection, keyboard selection, virtual menus, cancellation and contradictory actions.
+- The same 15 answerable and five unanswerable frozen prompts scored 7/15 with rules, 8/15 with a trigram classifier and 12/15 with local MiniLM plus rules. No incorrect entries. Repeating the model test added zero embeddings. No paid tokens or external inference.
+- npm run platforms exercises two variants per row, delayed school selection, degree, conditional major, state, employment, PDF, validation repair, pause and reload, resume, a shared relocation prompt, four transitions and final review. All 28 reached review and verified 286/286 values. A separate cold school menu needed two attempts and 7,656 ms. Reuse on a compatible employer took one attempt and 372 ms. The label comparison isolates three field mappings per row with adapters off and on (31/42 → 42/42, 85 → 81 ms total). The last column measures concurrent launch to review including the shared-answer barrier, not individual service time.
 
-Three unfamiliar questions still need clarification. New layouts, opaque widgets, cross-origin frames and unsupported review summaries require manual checks. The local model requires the optional files described in README. Current URLs and question labels are stored locally outside the encrypted vault. An employer may expire a session or discard progress. No live employer data entry, uploads, submission or receipt processing were exercised. Next, independently label more unfamiliar forms and test additional employer-specific controls using offline replicas.
+| Synthetic layout | Values | Labels out of 3 | Mean seconds |
+|---|---:|---:|---:|
+| workday | 26/26 | 3 → 3 | 48.6 |
+| greenhouse | 20/20 | 3 → 3 | 48.7 |
+| lever | 20/20 | 2 → 3 | 48.7 |
+| ashby | 20/20 | 2 → 3 | 48.7 |
+| smartrecruiters | 20/20 | 2 → 3 | 48.7 |
+| icims | 20/20 | 2 → 3 | 48.7 |
+| oracle | 20/20 | 2 → 3 | 48.7 |
+| taleo | 20/20 | 2 → 3 | 48.9 |
+| successfactors | 20/20 | 2 → 3 | 48.7 |
+| bamboohr | 20/20 | 2 → 3 | 48.9 |
+| jobvite | 20/20 | 2 → 3 | 49.1 |
+| adp | 20/20 | 2 → 3 | 49.1 |
+| recruitee | 20/20 | 2 → 3 | 49.8 |
+| universal | 20/20 | 3 → 3 | 49.8 |
+
+## Limits and next step
+
+Read-only public scans reached Greenhouse (27 and 32 controls), Lever (9) and Ashby (10). Workday returned an empty shell and a rate limit. SmartRecruiters required verification. iCIMS hosts failed DNS. No SuccessFactors listing was available. The remaining samples yielded no usable application form. No live employer entry, upload, navigation or receipt was verified. Vendor-specific selectors are provisional, especially on custom domains. The old hash-pinned public scoring snapshots were unavailable locally.
+
+Next, collect consented, sanitized layouts from additional employers and independently label more unfamiliar questions. Cross-origin restrictions, sign-in, CAPTCHA, opaque controls and unverifiable summaries still require manual checks. The browser stores queue URLs and labels outside the encrypted vault. Image-only résumés contribute no text.

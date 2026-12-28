@@ -1,8 +1,9 @@
 // Read-only smoke test in a fresh browser. No Glide account, extension or field values.
+import {platforms} from '../extension/platforms/index.js'
 import {chromium} from 'playwright'
 import {observeApplication} from '../extension/watch.js'
 import {inspectForm} from '../extension/form.js'
-const browser=await chromium.launch({headless:true})
+const browser=await chromium.launch({channel:'chromium',headless:true})
 try{
  for(const url of [
    'https://job-boards.greenhouse.io/appian/jobs/8041237',
@@ -18,7 +19,8 @@ try{
    try{
      const res=await page.goto(url,{waitUntil:'domcontentloaded',timeout:18000})
      await page.waitForTimeout(2800)
-     await page.evaluate(observeApplication,null)
+     const {platform}=await page.evaluate('('+observeApplication.toString()+')(null,false,'+JSON.stringify(platforms)+')')
+     console.log(platform,await page.locator('form').evaluateAll(forms=>forms.map(f=>[f.className,[...f.querySelectorAll('input')].slice(0,4).map(n=>[n.name,n.parentElement.className])])) )
      const report=await page.evaluate('('+inspectForm.toString()+')(location.href,null,null,{quick:true})')
      console.log(url,res?.status(),report.title?.slice(0,80),report.fields.length,'controls',report.fields?.filter(f=>f.required).length,'required',report.fields?.filter(f=>f.type==='file'||f.label.includes('End date')).map(f=>[f.label.slice(0,50),f.context,f.required]))
    }catch(e){console.log(url,e.message.slice(0,120))}

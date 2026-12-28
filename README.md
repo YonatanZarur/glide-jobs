@@ -4,7 +4,7 @@ Glide is a local job search and application assistant. Explore live employer pos
 
 ## Run locally
 
-Use Node.js 24 or newer. Core matching needs no API key or package installation. For local semantic matching, run these commands once in the project folder. The model installer uses curl and verifies the pinned files before saving them in `.data/minilm/`.
+Use Node.js 24 or newer. Core matching needs no API key or package installation. For local résumé text extraction and semantic matching, run these commands once in the project folder. The model installer uses curl and verifies the pinned files before saving them in `.data/minilm/`.
 
 ```sh
 npm ci --ignore-scripts
@@ -40,6 +40,10 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 
 For a clearly US-specific work visa question, Glide can use an explicit US citizenship answer to supply No when sponsorship details are blank and consistent. A generic question needs a clear US work location in the listing. Your home address alone does not establish the country of work. Review eligibility answers before sending.
 
+**Shared questions** groups matching, reusable requests in the queue. Expand the company list before saving. Saved answers remain editable in My profile. The separate **Local interaction history** in the queue tracks component strategies and outcomes. Forget a strategy there or clear the history. A remembered strategy cannot approve an answer or submit a form.
+
+Under **Suggested**, expand a match score to see which signals contributed and any requirements to check. Scores are ranking hints. Edit preferred roles, industries, title penalties and job history settings in My profile. For Best match, Glide reads up to six pages of a text-based résumé in a local worker. Image-only and unreadable files contribute no text. Extracted text stays in session memory and is used for keyword overlap only.
+
 ## Scope and limitations
 
 - Search refreshes a configured list of public [Greenhouse](https://docs.greenhouse.io/job-board.html) and [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) boards approximately every 15 minutes while the server is running. To change coverage, edit the board slugs in jobs.mjs. The suffix `:r` selects Ashby. Failed feeds can show cached data. Check the employer listing for current terms.
@@ -61,13 +65,15 @@ Use My profile to edit or remove data, replace a résumé, delete saved answers 
 
 Glide checks form context, rules, confirmed mappings, aliases and spelling locally. For unresolved eligible labels, the local server can compare embeddings against example questions with quantized all-MiniLM-L6-v2 via ONNX Runtime. The model identifies a possible profile field. Only saved data and explicit user input supply answers. In-memory caches are bounded and cleared on server restart. Missing model files leave rule-based matching available. The former external matcher is disabled. Older records may retain historical usage counts.
 
-After updating the code, restart the server, reload the unpacked extension at `chrome://extensions` and refresh the Glide dashboard. For isolated testing, stop the regular server to free port 4317, install the dependencies above, then run the following commands. Browser tests use temporary accounts and mock employer sites. They require OpenSSL and Playwright Chromium.
+After updating the code, restart the server, reload the unpacked extension at `chrome://extensions` and refresh the Glide dashboard. For isolated testing, install the dependencies above and run the following commands. The tests launch a separate local server on a temporary port. Browser tests use temporary accounts and mock employer sites. They require OpenSSL and Playwright Chromium.
 
 ```sh
 npx playwright install chromium
 node --test
 npm run e2e
 npm run regression
+npm run platforms
+node qa/semantic.mjs
 node qa/browser.mjs
 GLIDE_AUTO=1 node qa/browser.mjs
 GLIDE_CHECK_PERMISSIONS=1 node qa/browser.mjs

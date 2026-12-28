@@ -1,3 +1,5 @@
+import {memoryPanel,memoryKeys,record,recheckDelay} from './memory.js'
+import {sharedPanel} from './shared.js'
 import {move} from './state.js'
 import {inspectForm} from './form.js'
 import {base,api,run,session,samePosting,applicationURL,originsFor} from './engine.js'
@@ -7,7 +9,7 @@ import {review,add} from './view.js'
 import {inspectSubmission} from './submit.js'
 const $=s=>document.querySelector(s)
 const status=$('#status'),start=$('#start'),stop=$('#stop')
-let stopped=false
+let stopped=false,questions=()=>{}
 const phases=new Map()
 function progress(root,kind){
  phases.set(root,kind)
@@ -15,6 +17,14 @@ function progress(root,kind){
  for(const phase of phases.values()){
    if(phase==='attention')attention++
    if(phase==='ready')ready++
+ }
+ const totals=$('#totals')
+ if(totals&&document.querySelectorAll){
+   const cards=[...document.querySelectorAll('#queue article')]
+   const count=type=>cards.filter(n=>n.dataset?.state===type).length
+   const sent=count('SUBMITTED'),failed=count('ERROR'),pending=count('SUBMISSION_PENDING'),paused=count('PAUSED')
+   const missing=cards.filter(n=>n.dataset.state==='NEEDS_USER_INPUT'&&n.dataset.missing==='true').length
+   totals.textContent=[cards.length+' selected',Math.max(0,cards.length-attention-ready-sent-paused-pending)+' processing or queued',missing+' awaiting answers',Math.max(0,attention-failed-missing)+' manual',ready+' ready',paused+' paused',pending+' awaiting receipt',sent+' submitted',failed+' failed'].join(' · ')
  }
  $('#counts').textContent=attention+' need attention · '+ready+' ready'
 }
@@ -147,7 +157,8 @@ async function launch(item,app,email,attach,restore=false){
    }
    if(!nav.signature){
      if(kind==='next'&&!nav.final){
-       set('Needs Information','No clear next or final action. Choose the next step on site.')
+       const advice=nav.actions&&await api(app,'describe',{expectedUser:email,section:state.section,actions:nav.actions}).catch(()=>null)
+       if(active())set('Needs Information','No clear next or final action. '+(advice?.hint||'Choose the next step on site.'))
        return true
      }
      return false
@@ -175,6 +186,9 @@ async function launch(item,app,email,attach,restore=false){
      return true
    }
    if(!active())return true
+   state.pattern={keys:memoryKeys(new URL(tab.url).hostname,(state.platform?.id||'universal')+'/navigation',kind),section:state.section,route:state.route}
+   const recheck=await recheckDelay(chrome.storage?.local,state.pattern.keys)
+   if(!active())return true
    state.pending=stepID;state.clickedAt=Date.now();walked.add(stepID);state.walked=[...walked];save(key,state)
    applyOrigin=nav.destination;applyUntil=Date.now()+30000
    set('Navigating',kind==='apply'?'Opening application':'Continuing to next step')
@@ -190,7 +204,7 @@ async function launch(item,app,email,attach,restore=false){
      const childTab=await chrome.tabs.create({url:result.open,active:false})
      child(childTab.id)
    }else if(result.blocked){walked.delete(stepID);state.walked=[...walked];save(key,state)}
-   schedule(result.dropdown?320:1800)
+   schedule(result.dropdown?320:recheck)
    return true
  }
 
@@ -237,6 +251,7 @@ async function launch(item,app,email,attach,restore=false){
    if(['Waiting for Information','Failed'].includes(phase)&&detail)state.lastError=detail
    if(root.dataset)root.dataset.state=state.automation
    root.className=phase==='Ready for Review'?'ready':/Waiting|Failed/.test(phase)?'attention':''
+   if(phase!=='Waiting for Information')questions(root)
    progress(root,root.className)
    recover.hidden=!['Waiting for Information','Failed','Cancelled'].includes(phase)||!!localStorage.getItem(lock)
    recover.textContent=phase==='Failed'||phase==='Cancelled'?'Reopen application':'Continue filling'
@@ -361,11 +376,23 @@ async function launch(item,app,email,attach,restore=false){
      if(scan.login&&settles++<25)schedule(2200)
      if(!active())return
      state.section=scan.step||''
+     if(scan.platform){
+       state.platform=scan.platform
+       root.dataset.platform=scan.platform.id
+       root.dataset.confidence=String(scan.platform.confidence)
+     }
      if(scan.pending){
        move(state,'WAITING_FOR_OPTIONS')
        if(settles++<25){set('Detecting Form','Waiting for fields');schedule(500)}
        else set('Needs Information','Fields still loading. Check the page.')
        return
+     }
+     if(state.pattern&&!scan.login&&(scan.invalid||scan.ready||scan.review)){
+       const pattern=state.pattern
+       if(scan.invalid||pattern.section!==state.section||pattern.route!==state.route){
+         delete state.pattern
+         void record(chrome.storage?.local,pattern.keys,scan.invalid?'validation':'advance',!scan.invalid)
+       }
      }
      if(scan.login||!scan.ready&&!(scan.review&&(walked.size||state.completed.length))){
        move(state,'WAITING_FOR_APPLICATION')
@@ -435,6 +462,8 @@ async function launch(item,app,email,attach,restore=false){
        if(!active())return
      }
      settling=''
+     if(root.dataset)root.dataset.missing=String(!!result.result?.plan.some(f=>!f.value&&!f.manual))
+     questions(root,result.result?.plan||[])
      set(unresolved?'Needs Information':'Ready for Review',[result.filled.length?result.filled.length+' filled':'',left?left+' to check':''].filter(Boolean).join(' · '))
      review(form,flow,result,check,flag=>{
        saving=flag
@@ -638,6 +667,11 @@ async function main(){
  const app=(await chrome.tabs.query({url:'http://127.0.0.1/*'})).find(t=>t.url===base)
  if(!app)throw Error('Keep your Glide dashboard open.')
  const user=await api(app,'me',{forAutofill:true,listings:ids})
+ memoryPanel($('header'),add)
+ questions=sharedPanel($('#shared'),async(label,value)=>{
+   await api(app,'answer',{label,value,expectedUser:user.email})
+   for(const c of controllers.values())if(c.email===user.email)c.learned()
+ })
  const listings=new Map(user.listings?.map(j=>[j.id,j]))
  const drafts=new Set(user.records.filter(r=>r.kind==='draft').map(r=>r.id))
  if(!user.profile?.first)throw Error('Sign in and complete your profile first.')

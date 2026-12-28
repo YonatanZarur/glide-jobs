@@ -1,3 +1,5 @@
+import {describe,suggestChoice} from './advice.mjs'
+import {resumeText,semanticShortlist} from './recommend.mjs'
 import {extraFields,documents,mappingKeys,repeats} from './extension/profile.js'
 import {googleUser} from './firebase.mjs'
 import http from 'node:http'
@@ -10,7 +12,7 @@ import {clean,resolve,specific,interpret,fieldInfo,bankKey} from './answers.mjs'
 const port=Number(process.env.PORT||4317)
 const host='127.0.0.1:'+port
 const vault=new Vault(process.env.GLIDE_DATA||'.data/users')
-const fields='first last email phone city state country zip school major degree gpa linkedin github portfolio year authorized sponsorship scope q location mode level type min sponsor availability relocation'.split(' ')
+const fields='avoid historyWeight first last email phone city state country zip school major degree gpa linkedin github portfolio year authorized sponsorship scope q location mode level type min sponsor availability relocation'.split(' ')
 const str=(s,n=500)=>typeof s==='string'?s.trim().slice(0,n):''
 const when=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)?s:''
 const summary=({description,...j})=>j
@@ -183,7 +185,13 @@ async function api(req,res,action){
     return state?current(state):{}
   }
   if(action==='search'){
-    const matches=str(b.q)?search({sort:'Newest',days:'7',...b,target:''},state||{}):[]
+    const personalize=!!state?.profile?.first&&!!str(b.q)&&b.sort==='Best match'
+    const cv=personalize?await resumeText(session,state.profile.resume):''
+    const matches=str(b.q)?search({sort:'Newest',days:'7',...b,personalize,target:''},state?{...state,resumeText:cv}:{}):[]
+    if(personalize){
+      await semanticShortlist(matches,state.profile)
+      if(vault.session(token)!==session)fail('Sign in again.',401)
+    }
     const targets=(state?.profile.companies||[]).map(name=>({name,key:employer(name),count:0}))
     const lookup=new Map(targets.map(t=>[t.key,t]))
     const list=[]
@@ -198,6 +206,10 @@ async function api(req,res,action){
   if(action==='detail')return jobs.get(b.id)||fail('Listing no longer available.',404)
   if(!state)fail('Sign in to Glide and try again.',401)
   if(action==='delete'){vault.delete(session);cookie('');return {}}
+  if(action==='describe'){
+    const actions=Array.isArray(b.actions)?b.actions.slice(0,3).map(v=>str(v,80)):[]
+    return {hint:await describe(str(b.section,100),actions)}
+  }
   if(action==='match')fail('External matching is disabled.',409)
   if(action==='prepare'){
     if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
@@ -222,6 +234,13 @@ async function api(req,res,action){
   const previous=draft&&JSON.stringify(draft.missing)
   const result=handle(state,action,b)
   if(!draft||previous!==JSON.stringify(result.record.missing))vault.save(session,state)
+  if(action==='prepare'&&!b.fill&&!b.answers?.length){
+    for(const f of result.plan.filter(f=>!f.value&&f.choices.length).slice(0,3)){
+      const suggestion=await suggestChoice(f,state.profile)
+      if(suggestion)f.suggestion=suggestion
+    }
+    if(vault.session(token)!==session)fail('Sign in again.',401)
+  }
   return result||current(state)
 }
 

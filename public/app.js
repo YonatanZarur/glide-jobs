@@ -205,11 +205,16 @@ function tags(j){
 function bookmark(j){
  return ib('save','save',record(j.id)?'View in My jobs':'Save job',j.id,record(j.id)?'saved':'')
 }
+function fit(j){
+ const m=j.match
+ if(!m)return ''
+ return `<details class="small"><summary>Match score ${m.score}/100${m.warnings.length?' · Check requirements':''}</summary><p>${m.reasons.map(esc).join(' · ')||'Limited profile overlap'}</p>${m.warnings.map(w=>'<p>'+esc(w)+' (−25)</p>').join('')}<p>Based on saved preferences and available listing text. Edit your profile to adjust matches.</p></details>`
+}
 function card(j){
  return `<article class="card" data-id="${esc(j.id)}"><div class="between"><div class="row company">${logo(j)}${esc(j.company)}</div>${bookmark(j)}</div>
  <h3>${button(esc(j.title.replace(/\s*\((?:Summer |Spring |Fall |Winter )?20\d\d(?: Start)?\)$/i,'')),'detail','',j.id)}</h3>
  <div class="line">${icon('pin',16)}<span title="${esc(j.location)}">${esc(j.location)}</span></div>
- ${j.target?'<span class="tag blue target-badge">Top company</span>':''}${tags(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${authenticated()?'<button class="pick" type="button" data-act="pick" aria-pressed="'+selectedJobs.has(j.id)+'" data-v="'+esc(j.id)+'">'+(selectedJobs.has(j.id)?'✓ Selected':'Select')+'</button>':''}${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
+ ${j.target?'<span class="tag blue target-badge">Top company</span>':''}${tags(j)}${fit(j)}<div class="between foot"><span>${esc(ago(j.posted))}</span>${authenticated()?'<button class="pick" type="button" data-act="pick" aria-pressed="'+selectedJobs.has(j.id)+'" data-v="'+esc(j.id)+'">'+(selectedJobs.has(j.id)?'✓ Selected':'Select')+'</button>':''}${button('View job '+icon('arrow',16),'detail','link',j.id)}</div></article>`
 }
 const blank=(i,t,p,cta='')=>`<div class="blank">${icon(i,32)}<h3>${esc(t)}</h3><p>${esc(p)}</p>${cta}</div>`
 async function results(){
@@ -221,7 +226,7 @@ async function results(){
  const active=Object.entries(filters).filter(([k,v])=>v&&k!=='sort'&&k!=='days'&&k!=='target')
  $('#resultsTitle').textContent=active.length?'Search results':authenticated()?'Recommended jobs':'Explore jobs'
  $('#chips').innerHTML=active.length?`<div class="pills">${active.map(([k,v])=>button(esc((k==='min'?'$':k==='year'?'Class of ':'')+v)+icon('close',14),'chip','tag blue',k)).join('')}${button('Clear all','clear','link')}</div>`:''
- const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',...filters,limit})
+ const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',related:page==='suggested',...filters,limit})
  if(n!==serial||!['find','suggested'].includes(page))return
  list=res.items
  const targets=res.targets||[]
@@ -312,6 +317,7 @@ function editProfile(next){
  ${field('Target role or field','q',p.q??filters.q,'text','e.g. Engineering, law, finance')}
  ${field('Preferred location','location',p.location??filters.location,'text','City, state or country')}${refinements({...filters,...p})}</div>
  ${area('Top 10 companies','companies',p.companies?.join('\n'),'One company per line, or separate with commas')}
+ <div class="two">${input('Deprioritize titles containing','avoid','text','Comma-separated words or phrases')}${select('Personalize from saved and applied jobs','historyWeight',[['on','Use my job history'],['off','Ignore my job history']],p.historyWeight)}</div>
  <p class="small">We prioritize matches from your list and similar employers on the available boards. Your graduation year also helps rank openings.</p>
  <h3 class="section">Contact information</h3><div class="two">
  ${input('First name *','first','text','','required')}${input('Last name *','last','text','','required')}
@@ -462,7 +468,7 @@ async function action(k,v){
  case 'pick':return pick(v)
  case 'pickall':{
    const key=serial
-   const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',...filters,limit:20000})
+   const res=await api('search',{sort:'Newest',days:page==='suggested'?'0':'7',related:page==='suggested',...filters,limit:20000})
    if(key!==serial)return toast('Search changed. Select again.')
    for(const j of res.items)if(record(j.id)?.kind!=='applied')selectedJobs.set(j.id,{id:j.id})
    if(res.items.length<res.total)toast('Selected the first '+res.items.length+' results. Narrow your search for more.')
@@ -513,7 +519,7 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-act]'),card=e.target.closest('[data-id]')
  if(b?.dataset.act==='dropRow')return b.closest('[data-group]').remove()
  if(b)action(b.dataset.act,b.dataset.v).catch(error)
- else if(card)showJob(card.dataset.id).catch(error)
+ else if(card&&!e.target.closest('details'))showJob(card.dataset.id).catch(error)
 })
 modal.addEventListener('close',()=>{if(!modal.open){modal.innerHTML='';if(page==='apply')applyPage();if(page==='jobs')myJobs()}})
 async function sync(){
