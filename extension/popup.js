@@ -43,18 +43,19 @@ async function start(){
    check.checked=!f.manual&&!(f.resume&&!f.value)
    check.disabled=!check.checked
    add(title,'strong',f.label||'Unlabeled field')
+   if(f.type==='dropdown'||f.type==='select-one')add(row,'small',f.choices.length?' · '+f.choices.length+' choices':' · Options unavailable')
    if(!check.checked){add(row,'p','Complete this on the site.');continue}
    if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    const input=add(row,f.choices.length?'select':'textarea')
    if(f.choices.length){
      input.add(new Option('Choose an answer',''))
      f.choices.forEach(c=>input.add(new Option(c,c)))
-   }else input.placeholder='Your answer'
+   }else input.placeholder=f.type==='dropdown'?'Exact option text':'Your answer'
    const label=add(row,'label'), local=add(label,'input')
    local.type='checkbox';local.checked=f.localOnly||!f.source
    local.disabled=!!f.localOnly
    add(label,'span','Remember only for this job')
-   if(aiHost&&f.unrecognized){
+   if(aiHost&&f.unrecognized&&!['dropdown','select-one'].includes(f.type)&&!/^(address|phone|state|country|zip|city|legal |postal|street|province)/i.test(f.label)){
      add(row,'p','Optional AI sends this question and reusable question labels to '+aiHost+'. No saved values are sent.')
      const ask=add(row,'button','Suggest match · uses AI')
      ask.type='button'
@@ -93,7 +94,8 @@ async function start(){
      })
      const {done}=await run(tab,inspectForm,tab.url,approved,approved.some(f=>f.resume)?result.resume||null:null)
      form.replaceChildren()
-     message('Filled '+done.length+' of '+approved.length+' selected fields. Review remaining questions, submit on the site, then mark this job applied in Glide.')
+     const skipped=approved.filter(f=>!done.includes(f.index)).map(f=>f.label)
+     message('Filled '+done.length+' of '+approved.length+' selected fields. '+(skipped.length?'Check manually — '+skipped.join(', ')+'. ':'')+'Review the form before submitting yourself.')
    }catch(e){note.textContent=e.message;submit.disabled=false}
  }
 }
