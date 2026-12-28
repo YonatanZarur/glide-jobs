@@ -14,7 +14,7 @@ export function optionsFor(field,state,id){
  if(!f?.unrecognized||f.value||f.manual||f.label.length>300)return []
  const options=[]
  for(const name of ['first','last','email','phone','city','school','major','degree','year','github','linkedin','portfolio']){
-   if(state.profile[name])options.push({label:name==='year'?'graduation year':name,value:state.profile[name]})
+   if(state.profile[name])options.push({key:name,label:name==='year'?'graduation year':name,value:state.profile[name]})
  }
  for(const a of state.answers){
    if(!a.scope&&!specific(a.label)&&a.label.length<=160&&resolve({label:a.label,required:true},state.profile,[],id)?.manual===false)

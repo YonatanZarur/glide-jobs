@@ -1,6 +1,11 @@
 chrome.runtime.onMessage.addListener(({url},sender,respond)=>{
  if(sender.url!=='http://127.0.0.1:4317/'||sender.frameId!==0||!url?.startsWith(chrome.runtime.getURL('batch.html')+'#'))return
- chrome.tabs.create({url}).then(()=>respond(true),()=>respond(false))
+ navigator.locks.request('glide-queue',async()=>{
+   const contexts=await chrome.runtime.getContexts({contextTypes:['TAB']})
+   const found=contexts.find(c=>c.documentUrl===url)
+   if(found)await chrome.tabs.update(found.tabId,{active:true})
+   else await chrome.tabs.create({url})
+ }).then(()=>respond(true),()=>respond(false))
  return true
 })
 // Return optional site access once the last queue closes.

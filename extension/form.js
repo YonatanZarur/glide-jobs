@@ -11,7 +11,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const custom=e=>e.tagName!=='SELECT'&&(e.matches?.('[role=combobox],[role=listbox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget]'))
  const tidy=s=>s.replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim()
  const placeholder=s=>/^(?:[\p{Pd}− ]*)(?:please )?(?:select|specify|choose)(?: (?:one|an option|a value))?[. …\p{Pd}−]*$/iu.test(tidy(s))
- const star=/[*＊\uf069]|\(required\)/i
+ const star=/[*＊✱✳\uf069]|\(required\)/i
  const marked=n=>{
    if(!n)return false
    if(n.matches?.('.required,.is-required,[data-required=true],[aria-required=true]')||
@@ -44,7 +44,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  }
  const hints={'given-name':'First name','family-name':'Last name',email:'Email',tel:'Phone number','address-line1':'Address 1','address-line2':'Address 2','address-level2':'City','address-level1':'State of residence','postal-code':'ZIP Code','country-name':'Country of residence'}
  const names={address1:'Address 1',addressline1:'Address 1',address2:'Address 2',city:'City',state:'State',stateprovince:'State',zipcode:'ZIP Code',postalcode:'Postal code',phonetype:'Phone Type',country:'Country',firstname:'First name',lastname:'Last name',email:'Email',phonenumber:'Phone number'}
- const basicLabel=e=>txt(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
+ const caption=n=>{
+   if(!n?.cloneNode||!n.querySelector(controls))return txt(n)
+   const copy=n.cloneNode(true)
+   for(const input of copy.querySelectorAll(controls+',button'))input.remove()
+   return copy.textContent.trim()
+ }
+ const basicLabel=e=>caption(e.labels?.[0])||e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(' ').map(id=>txt(document.getElementById(id))).join(' ')||''
  // ADP displays an empty document card before revealing a generic desktop uploader.
  const page=adp?tidy(document.body.innerText):''
  const missingResume=/required\s*resume\s*[\ue000-\uf8ff\s]*none submitted/i.test(page)
@@ -76,7 +82,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      const key=(e.name||e.getAttribute('data-automation-id')||e.id||'').toLowerCase().replace(/[-_ ]/g,'')
      raw=hint||(Object.hasOwn(names,key)?names[key]:'')||e.placeholder||''
    }
-   raw=tidy(raw.replace(/\uf069/g,'*'))
+   raw=tidy(raw.replace(/[\uf069✱✳]/g,'*'))
+   if(location.hostname==='jobs.lever.co'){
+     raw=raw.replace(/^(resume\s*\/\s*cv|current location)\s*\*.*/i,'$1*')
+   }
+   if(/^(?:job-)?boards\.greenhouse\.io$/.test(location.hostname)&&/^country\s*\*?$/i.test(raw)&&e.closest('.phone-input,.phone-input__country,.phone-input__country-select,[class*=phone-input]'))raw='Phone country'+(star.test(raw)?'*':'')
    if(/^state[ *:]*$/i.test(raw)&&adp&&/contact information/i.test(document.body.innerText))raw='State of residence'
    if(e.type!=='file'||!/^((attach|upload)( file)?)?$/i.test(raw))return raw
    const group=fileWrapper(e)
@@ -103,7 +113,17 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      company:typeof company==='string'&&company.trim()?tidy(company).slice(0,150):location.hostname}
  }
  const nodes=[...document.querySelectorAll(controls)]
- if(nodes.some(n=>n.type==='password'&&visible(n)))return {error:'Finish signing in on the employer site before filling.'}
+ if(document.documentElement){
+   for(const frame of document.querySelectorAll('iframe')){
+     if(!visible(frame)||/captcha|analytics|advert/i.test(frame.title))continue
+     try{
+       const doc=frame.contentDocument
+       if(doc&&doc.location.origin===location.origin)nodes.push(...doc.querySelectorAll(controls))
+       else if(/application|jobs?|apply|careers/i.test(frame.title+' '+frame.src))issues.push('Open the embedded form directly.')
+     }catch{issues.push('Embedded form needs separate access.')}
+   }
+ }
+ if(nodes.some(n=>(n.type==='password'||n.autocomplete==='one-time-code')&&visible(n))||document.documentElement&&[...document.querySelectorAll('iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]')].some(n=>visible(n)&&n.getBoundingClientRect().height>0&&!n.closest('.grecaptcha-badge')))return {error:'Finish sign-in or verification on the employer site before filling.'}
  const uploads=missingResume?nodes.filter(n=>n.type==='file'):[]
  const resumeInput=uploads.length===1&&/upload your resume\/cv/i.test(page)&&
    !/cover letter|additional documents/i.test(page)&&desktopPicker(uploads[0])?uploads[0]:null
@@ -160,7 +180,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        if(selected(e)||unsafe(e)||f.value.length>180)continue
        const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value')?.set
        if(!set)continue
-       const before=new Set([...document.querySelectorAll('[role=listbox],[data-automation-id=promptOption]')].filter(visible))
+       const before=new Set([...document.querySelectorAll('[role=listbox],[data-automation-id=promptOption],[role=option]')].filter(visible))
        const type=value=>{set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}))}
        e.focus()
        type(f.value)
@@ -173,9 +193,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
            const exact=options.filter(o=>tidy(txt(o)).toLowerCase()===tidy(f.value).toLowerCase())
            if(exact.length>1)break
            if(exact.length===1&&!unsafe(exact[0])&&exact[0].getAttribute('aria-disabled')!=='true'){
-             exact[0].click()
+             if(exact[0].ownerDocument)for(const type of ['mousedown','mouseup'])exact[0].dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true}))
+             if(exact[0].isConnected)exact[0].click()
              await delay(100)
-             if(selected(e)||e.value===f.value&&e.getAttribute('aria-expanded')==='false')done.push(f.index)
+             if(selected(e)||e.value===f.value&&e.getAttribute('aria-expanded')==='false'&&!choicesFor(e).some(o=>o.ownerDocument&&visible(o)))done.push(f.index)
              break
            }
          }
@@ -250,8 +271,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const lookup=e=>e.tagName==='INPUT'&&['text','search'].includes(e.type)&&
    (e.matches('[role=combobox],[aria-autocomplete=list],[data-automation-id=searchBox]')||
     e.closest('[data-automation-id=multiSelectContainer],[data-automation-id=multiSelectInputContainer]'))
- const prompt=e=>e.closest('[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control')
- const selected=e=>prompt(e)?.querySelector('[data-automation-id=selectedItem],[data-automation-id=selectedItemList] [data-automation-id=promptOption],.select__single-value')
+ const prompt=e=>e.closest('[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container')
+ const selected=e=>prompt(e)?.querySelector('[data-automation-id=selectedItem],[data-automation-id=selectedItemList] [data-automation-id=promptOption],.select__single-value,[class*="-singleValue"],[class*="-multiValue"]')
  const seen=new Set()
  for(const e of nodes){
    try{
@@ -259,7 +280,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const section=identity.get(e)
    if(section){
      const {group,choices,label,active}=section
-     if(active&&e===group[0]&&!group.some(n=>n.checked)){
+     if(active&&e===group[0]&&(mode.verify||!group.some(n=>n.checked))){
        const manual=group.some(n=>n.disabled||n.readOnly||n.getAttribute('aria-disabled')==='true')
        entries.push({e,group,label,type:'radio',choices,required:true,manual,followUp:followUp&&label==='Are you Hispanic or Latino?'})
      }
@@ -268,14 +289,15 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if(e.closest('form[role=search],nav,[role=search],footer,form[action*="newsletter" i],form[action*="subscribe" i]'))continue
    if(e!==resumeInput&&!visible(e)&&!(e.type==='file'&&!e.disabled&&!e.closest('[inert],[aria-hidden=true]')&&(e.labels?.[0]&&visible(e.labels[0])||fileWrapper(e))))continue
    let label=getLabel(e),choices=[],group=[e],manual=false
+   if(!mode.verify&&(e.getAttribute('aria-invalid')==='true'||e.value&&e.type!=='checkbox'&&e.type!=='radio'&&e.validity?.valid===false))issues.push('Validation failed — '+(label||'Unlabeled control'))
    if(lookup(e)){
-     if(e.value||selected(e))continue
+     if(!mode.verify&&(e.value||selected(e)))continue
      choices=choicesFor(e).map(o=>tidy(txt(o)))
      manual=e.getAttribute('aria-disabled')==='true'
    }else if(custom(e)){
      if(e.closest('[role=option]')||e.querySelector?.('input:not([type=hidden]),select')&&[...e.querySelectorAll('input,select')].some(visible))continue
      const text=valueText(e)
-     if(text&&!placeholder(text))continue
+     if(!mode.verify&&text&&!placeholder(text))continue
      choices=choicesFor(e).map(o=>tidy(txt(o)))
      manual=e.getAttribute('aria-disabled')==='true'||e.getAttribute('aria-multiselectable')==='true'||e.type==='submit'
    }else if(e.type==='radio'){
@@ -288,17 +310,18 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(container?.getAttribute('aria-required')==='true'&&!star.test(label)&&label)label+=' *'
      choices=group.map(getLabel)
      manual=!e.name||!label||choices.some(c=>!c)||new Set(choices).size!==choices.length
-     if(group.some(n=>n.checked))continue
-   }else if(e.type==='select-one'){
+     if(!mode.verify&&group.some(n=>n.checked))continue
+   }else if(['select-one','select-multiple'].includes(e.type)){
      choices=nativeOptions(e).map(o=>tidy(o.text))
      manual=new Set(choices).size!==choices.length
-     if(e.value&&!placeholder(e.selectedOptions?.[0]?.text||''))continue
-   }else if(e.type==='checkbox'){if(e.checked)continue;manual=true}
-   else if(e.value)continue
-   if((!lookup(e)&&!custom(e)&&!['text','email','tel','url','number','textarea','date','radio','file','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
+     if(!mode.verify&&e.value&&!placeholder(e.selectedOptions?.[0]?.text||''))continue
+   }else if(e.type==='checkbox'){if(!mode.verify&&e.checked)continue;choices=['Yes','No']}
+   else if(!mode.verify&&e.value)continue
+   if((!lookup(e)&&!custom(e)&&!['text','email','tel','url','number','textarea','date','month','radio','file','checkbox','select-multiple','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
    const required=e===resumeInput||group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
    if(!label||label.length>1000||e.type==='file'&&e.accept&&!e.accept.split(',').some(a=>['.pdf','application/pdf','*/*'].includes(a.trim().toLowerCase())))manual=true
-   entries.push({e,group,label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
+   const context=txt(e.closest('fieldset,[role=group],section')?.querySelector('legend,h2,h3')).slice(0,150)
+   entries.push({e,group,context,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
    }catch{issues.push('Unreadable control')}
  }
  if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
@@ -328,10 +351,32 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    })()
  }
  const done=[]
+ if(mode.verify){
+   for(const f of instructions){
+     const found=entries.filter(x=>x.label===f.label&&x.type===f.type&&(x.context||'')===(f.context||''))
+     if(found.length!==1)continue
+     const {e,group}=found[0]
+     if(!e.isConnected||e.getAttribute('aria-invalid')==='true'||e.validity?.valid===false)continue
+     let ok=e.value===f.value
+     if(f.type==='radio')ok=group[f.choices.indexOf(f.value)]?.checked
+     if(f.type==='checkbox')ok=e.checked&&f.value==='Yes'
+     if(f.type==='file')ok=e.files?.[0]?.name===f.value
+     if(f.type==='select-one')ok=tidy(e.selectedOptions?.[0]?.text||'')===f.value
+     if(f.type==='select-multiple')ok=JSON.stringify([...e.selectedOptions].map(o=>tidy(o.text)).sort())===JSON.stringify(f.value.split('\n').sort())
+     if(f.type==='dropdown')ok=valueText(e).toLowerCase()===f.value.toLowerCase()
+     if(f.type==='lookup'){
+       const chip=selected(e)
+       const model=prompt(e)?.querySelector('input[type=hidden]')
+       ok=chip?tidy(txt(chip)).toLowerCase().includes(f.value.toLowerCase()):ok&&e.getAttribute('aria-expanded')!=='true'&&(!model||!!model.value)
+     }
+     if(ok)done.push(f.index)
+   }
+   return {done}
+ }
  for(const f of instructions){
    try{
    // Earlier answers may have removed controls or revealed new ones.
-   const same=x=>x.label===f.label&&x.type===f.type&&x.required===f.required
+   const same=x=>x.label===f.label&&x.type===f.type&&x.required===f.required&&(!f.context||(x.context||'')===(f.context||''))
    const at=fields[f.index]&&same(fields[f.index])?f.index:fields.findIndex(same)
    const entry=entries[at],current=fields[at]
    if(!entry||current.manual||!f.value||current.label!==f.label||current.type!==f.type||current.required!==f.required||(f.type!=='dropdown'&&JSON.stringify(current.choices)!==JSON.stringify(f.choices)))continue
@@ -353,12 +398,22 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(e.checked)done.push(f.index)
      continue
    }else{
-     if((e.value&&!(f.type==='select-one'&&placeholder(e.selectedOptions?.[0]?.text||'')))||getLabel(e).trim()!==f.label)continue
-     if(f.type==='file'){
+     if((f.type!=='checkbox'&&e.value&&!(f.type==='select-one'&&placeholder(e.selectedOptions?.[0]?.text||'')))||getLabel(e).trim()!==f.label)continue
+     if(f.type==='checkbox'){
+       if(e.checked||f.value!=='Yes'||!visible(e))continue
+       e.click()
+       if(e.checked)done.push(f.index)
+       continue
+     }else if(f.type==='select-multiple'){
+       const values=f.value.split('\n')
+       if(!visible(e)||e.selectedOptions.length||!values.every(v=>current.choices.includes(v)))continue
+       for(const o of nativeOptions(e))o.selected=values.includes(tidy(o.text))
+     }else if(f.type==='file'){
+       const file=resume?.[f.document]||resume
        if(e.accept&&!e.accept.split(',').some(a=>['.pdf','application/pdf','*/*'].includes(a.trim().toLowerCase())))continue
-       if(!f.resume||!resume||resume.name!==f.value||e.files?.length||(e===resumeInput&&!desktopPicker(e)))continue
+       if(!(f.document||f.resume)||!file||file.name!==f.value||e.files?.length||(e===resumeInput&&!desktopPicker(e)))continue
        const transfer=new DataTransfer()
-       transfer.items.add(new File([Uint8Array.from(atob(resume.data),x=>x.charCodeAt(0))],resume.name,{type:'application/pdf'}))
+       transfer.items.add(new File([Uint8Array.from(atob(file.data),x=>x.charCodeAt(0))],file.name,{type:'application/pdf'}))
        e.files=transfer.files
      }else{
        if(!visible(e))continue
@@ -374,6 +429,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    e.dispatchEvent(new Event('input',{bubbles:true}))
    e.dispatchEvent(new Event('change',{bubbles:true}))
+   if(e.ownerDocument){
+     e.dispatchEvent(new FocusEvent('blur'))
+     e.dispatchEvent(new FocusEvent('focusout',{bubbles:true}))
+   }
    done.push(f.index)
    }catch{continue}
  }

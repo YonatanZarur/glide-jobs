@@ -1,3 +1,4 @@
+import {documents} from './profile.js'
 import {resolve,fieldInfo} from './answers.js'
 import {inspectForm} from './form.js'
 
@@ -60,22 +61,23 @@ export function privateQuestion(label){
  return /\b(gender|race|ethnic\w*|hispanic|latino|self.identif\w*|veteran|disabilit\w*|pronouns?|sexual|religion|health|birth|medical|criminal|salary|compensation|citizenship|nationality|demographic\w*)\b/i.test(label)
 }
 export function automatic(plan,attach=false){
- return plan.filter(f=>f.value&&!f.manual&&(!f.resume||attach)&&!privateQuestion(f.label)&&
+ return plan.filter(f=>f.value&&!f.manual&&(!f.document&&!f.resume||attach===true&&f.resume||Array.isArray(attach)&&attach.includes(f.document))&&!privateQuestion(f.label)&&
    !(['dropdown','select-one','radio'].includes(f.type)&&!f.choices.includes(f.value)))
 }
 export function selectedItems(items){
  return items.filter(i=>i.check.checked&&(i.f.value||i.input?.value.trim()))
 }
-export function session(app,tab,email,job){
+export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
  const url=tab.url
- const call=(path,data)=>api(app,path,{...data,expectedUser:email})
+ const active=()=>{if(!guard())throw Error('Paused')}
+ const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
  let context
  const scan=async quick=>{
    context??=await call('me',{})
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
    if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
    const request=await run(tab,inspectForm,url,null,null,{quick,all:context.profile.scope==='all'})
-   if(job&&!samePosting(url,job.url))throw Error('Open the selected posting to continue.')
+   if(job&&url!==approvedRoute&&!samePosting(url,job.url))throw Error('Open the selected posting to continue.')
    if(!job&&related.length){
      const match=related.find(r=>r.title&&r.company&&!r.company.includes('.myworkdayjobs.com')&&!r.company.endsWith('adp.com'))||related[0]
      request.url=match.url
@@ -87,60 +89,75 @@ export function session(app,tab,email,job){
  }
  async function prepare(request,extra={}){
    const state=context||await call('me',{})
-   const profile={...state.profile,resume:state.profile?.resume?{name:state.profile.resume}:null}
+   const profile={...state.profile}
+   for(const k of documents)if(profile[k])profile[k]={name:profile[k]}
    const fields=request.fields.map(f=>({
      ...f,required:profile.scope==='all'||f.required,
      label:f.type==='file'&&fieldInfo(f,profile).name==='resume'?'Resume':f.label
    }))
    const result=await call('prepare',{...request,fields,account:email,...extra})
    if(result.account!==email||job&&result.record.id!==job.id)throw Error('Account or job changed. Start again.')
-   // Also resolve locally so an already running dashboard can use new aliases.
+   // Local resolution retains control metadata for the post-render check.
    const fresh=extra.answers?.length?await call('me',{}):state
    context=fresh
    result.plan=request.fields.map((f,index)=>{
      const remote=result.plan.find(r=>r.index===index)
      const local=resolve({...f,index},profile,fresh.answers,result.record.id,result.record.company)
      if(!local||local.manual)return local
-     const chosen=local.value||local.localOnly||local.resume?local:remote||local
+     const chosen=local.value||local.localOnly||local.document?local:remote||local
      return {...chosen,required:f.required}
    }).filter(Boolean)
    return result
  }
- const fill=async (fields,file)=>fields.length?(await run(tab,inspectForm,url,fields,fields.some(f=>f.resume)?file||null:null)).done:[]
+ const fill=async (fields,result)=>{
+   if(!fields.length)return []
+   active()
+   const files=Object.fromEntries(fields.filter(f=>f.document).map(f=>[f.document,result.files?.[f.document]||(f.resume?result.resume:null)]))
+   const {done}=await run(tab,inspectForm,url,fields,files)
+   if(!done.length)return []
+   await new Promise(r=>setTimeout(r,260))
+   active()
+   const verified=await run(tab,inspectForm,url,fields.filter(f=>done.includes(f.index)),null,{verify:true})
+   return verified.done
+ }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
    context=null
-   const filled=[],attempted=new Set()
+   const filled=[],attempted=new Map(),failures=new Map()
    let request,result
-   for(let pass=0;pass<4;pass++){
+   for(let pass=0;pass<6;pass++){
      const quick=pass===0&&automaticFill
      request=await scan(quick)
      if(!request.fields.length&&!job&&!result&&!refresh)break
      result=await prepare(request)
-     const ready=automatic(result.plan,attach).filter(f=>!attempted.has(f.label))
+     const ready=automatic(result.plan,attach).filter(f=>(attempted.get(f.label)||0)<(f.document?1:2))
      const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||context.profile.scope==='all')&&!f.choices.length&&!f.manual)
-     if(!automaticFill||pass===3||!ready.length&&!needsMenus)break
+     if(!automaticFill||pass===5||!ready.length&&!needsMenus)break
      if(!ready.length)continue
-     if(ready.some(f=>f.resume))result=await prepare(request,{fill:true})
+     if(ready.some(f=>f.document))result=await prepare(request,{fill:true,documents:ready.map(f=>f.document).filter(Boolean)})
      const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
-     const done=await fill(safe,result.resume)
+     const done=await fill(safe,result)
      for(const f of ready){
-       attempted.add(f.label)
-       if(done.includes(f.index))filled.push(f)
+       attempted.set(f.label,(attempted.get(f.label)||0)+1)
+       if(done.includes(f.index)){if(!filled.some(old=>old.label===f.label))filled.push(f);failures.delete(f.label)}
+       else failures.set(f.label,f)
      }
-     if(!done.length&&!needsMenus)break
-     if(done.length)await new Promise(r=>setTimeout(r,140))
+     if(!done.length)await new Promise(r=>setTimeout(r,180))
    }
+   if(failures.size)request.issues=[...(request.issues||[]),'Check on site — '+[...failures.keys()].join(', ')]
    return {request,result,filled}
  }
  async function answer(request,selected){
    context=null
-   const answers=selected.filter(i=>i.input).map(i=>({label:i.f.label,value:i.input.value.trim(),local:i.local.checked}))
-   const result=await prepare(request,{answers,fill:selected.some(i=>i.f.resume)})
+   const answerOf=i=>i.f.value||(i.input?.multiple?[...i.input.selectedOptions].map(o=>o.value).join('\n'):i.input?.value.trim())
+   const answers=selected.filter(i=>i.input&&i.remember?.checked!==false).map(i=>({label:i.f.label,value:answerOf(i),local:i.local.checked,mapping:i.input.dataset?.mappingValue===answerOf(i)?i.input.dataset.mapping:undefined}))
+   const result=await prepare(request,{answers,fill:selected.some(i=>i.f.document),documents:selected.map(i=>i.f.document).filter(Boolean)})
    const approved=selected.flatMap(i=>{
      const actual=result.plan.find(a=>a.index===i.f.index)
-     return actual&&!actual.manual&&actual.value===(i.f.value||i.input?.value.trim())?[actual]:[]
+     if(!actual||actual.manual)return []
+     if(i.input&&i.remember?.checked===false&&!actual.value)return [{...actual,value:answerOf(i)}]
+     return actual.value===answerOf(i)?[actual]:[]
    })
-   const done=await fill(approved,result.resume)
+   const done=await fill(approved,result)
    return approved.filter(f=>done.includes(f.index))
  }
  return {process,answer,match:(request,field)=>call('match',{...request,account:email,field})}

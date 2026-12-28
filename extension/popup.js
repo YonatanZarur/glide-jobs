@@ -10,6 +10,19 @@ async function start(){
  if(!app)throw Error('Open '+base+' and sign in first.')
  const {email}=await api(app,'me')
  if(!email)throw Error('Sign in to Glide first.')
+ const tracked=await chrome.runtime.sendMessage({kind:'associate',id:tab.id,email}).catch(()=>null)
+ if(tracked?.title){
+   status.textContent='This tab is tracked for '+tracked.title+'.'
+   const fill=document.createElement('button')
+   fill.textContent='Fill this tab on '+new URL(tab.url).hostname
+   fill.type='button'
+   fill.onclick=async()=>{
+     await chrome.runtime.sendMessage({kind:'associate',id:tab.id,email,address:tab.url})
+     status.textContent='Check your application queue for progress or resume a paused job there.'
+   }
+   form.append(fill)
+   return
+ }
  const flow=session(app,tab,email)
  async function refresh(history=[],skipped=0){
    status.textContent='Checking '+new URL(tab.url).hostname+'…'

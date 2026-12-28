@@ -26,33 +26,40 @@ export function review(form,flow,{request,result,filled},refresh){
    meter.textContent='AI · '+(u.calls||0)+' calls · '+((u.input||0)+(u.output||0))+' known tokens · '+cost+'. '+(aiHost?'Only “Suggest match” uses AI.':'All matching is local.')
  }
  report(record.usage)
- if(request.issues?.length)add(form,'p','Check unreadable controls on the application.')
+ if(request.issues?.length)add(form,'p',request.issues.join(' · '))
  if(!plan.length)add(form,'p','No more matching fields detected. Check the employer form before submitting.')
  const inputs=[]
  for(const f of plan){
    const row=add(form,'section')
    if(f.type==='resume-card'){add(row,'p',cardHelp);continue}
-   if(f.resume&&!f.value){add(row,'p','Add a PDF to your Glide profile or choose a file on the application.');continue}
+   if(f.document&&!f.value){add(row,'p','Add a PDF to your Glide profile or choose a file on the application.');continue}
    const title=add(row,'label')
    const check=add(title,'input')
    check.type='checkbox'
-   check.checked=!f.manual&&!f.resume&&!(f.value&&privateQuestion(f.label))
+   check.checked=!f.manual&&!f.document&&!(f.value&&privateQuestion(f.label))
    check.disabled=!!f.manual
    add(title,'strong',f.label||'Unlabeled field')
-   if(f.resume)add(row,'p','Check to attach. The site may upload this file immediately.')
+   if(f.document)add(row,'p','Check to attach. The site may upload this file immediately.')
    if(request.fields[f.index]?.followUp)add(row,'p','Choosing No will reveal a follow-up question.')
    if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
    if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    const input=add(row,f.choices.length?'select':'textarea')
    input.setAttribute('aria-label',f.label)
    if(f.choices.length){
-     input.add(new Option('Choose an answer',''))
+     if(f.type==='select-multiple')input.multiple=true
+     else input.add(new Option('Choose an answer',''))
      f.choices.forEach(c=>input.add(new Option(c,c)))
    }else input.placeholder='Leave blank to skip'
+   const rememberLabel=add(row,'label'),remember=add(rememberLabel,'input')
+   remember.type='checkbox';remember.checked=!privateQuestion(f.label)
+   add(rememberLabel,'span','Save this answer')
+   add(row,'br')
    const label=add(row,'label'),local=add(label,'input')
    local.type='checkbox';local.checked=f.localOnly||privateQuestion(f.label)
    local.disabled=!!f.localOnly
-   add(label,'span','Remember only for this job')
+   add(label,'span','Only for this job')
+   remember.onchange=()=>{local.disabled=!!f.localOnly||!remember.checked}
+   remember.onchange()
    if(aiHost&&f.unrecognized&&!privateQuestion(f.label)&&!f.choices.length){
      const ask=add(row,'button','Suggest match · uses AI')
      ask.type='button'
@@ -65,11 +72,11 @@ export function review(form,flow,{request,result,filled},refresh){
          if(!suggestion){add(row,'p','No confident match.');return}
          const accept=add(row,'button','Use '+suggestion.label+' · '+suggestion.value)
          accept.type='button'
-         accept.onclick=()=>{input.value=suggestion.value;accept.remove()}
+         accept.onclick=()=>{input.value=suggestion.value;input.dataset.mapping=suggestion.key||'';input.dataset.mappingValue=suggestion.value;accept.remove()}
        }catch(e){add(row,'p',e.message)}
      }
    }
-   inputs.push({f,check,input,local})
+   inputs.push({f,check,input,local,remember})
  }
  form.onsubmit=e=>e.preventDefault()
  if(!inputs.length)return

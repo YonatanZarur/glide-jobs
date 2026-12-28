@@ -1,3 +1,5 @@
+import {extraFields,perEmployer,documents} from './profile.js'
+import {meaning,near,dateValue} from './meaning.js'
 import {choice} from './choices.js'
 export {choice}
 // Only whole, unambiguous labels can use a profile value.
@@ -57,6 +59,12 @@ mappings.sponsorship.push('will you now or in the future require visa sponsorshi
 mappings.linkedin.push('linkedin url','linkedin profile url','linkedin profile','linkedin link')
 mappings.github.push('github profile url','github url','github profile')
 mappings.resume.push('attach your resume','upload resume/cv','resume / curriculum vitae','curriculum vitae','resume/cv upload')
+for(const {key,label,aliases} of extraFields){
+ if(key!=='forCompany')(mappings[key]??=[]).push(label,...aliases)
+}
+mappings.website.push('website','personal site')
+mappings.coverLetter=['cover letter','attach cover letter','upload cover letter','upload your cover letter']
+mappings.transcript=['transcript','upload transcript','academic transcript','unofficial transcript','school transcript']
 const aliases=new Map(Object.entries(mappings).flatMap(([name,labels])=>labels.map(label=>[clean(label),name])))
 function alias(label){
  const key=clean(label)
@@ -65,28 +73,53 @@ function alias(label){
 export const bankKey=s=>alias(s)?'field:'+alias(s):'question:'+clean(s)
 export const specific=s=>/\b(our|us here|this|here|your interest|our company|interested in working|motivates you|recruiter|at our|relationship with|employed by|your connection|about us|why|previously|conflict|referral|referred|sponsor\w*|worked (at|for)|apply|applying|applied|position|opportunity|this country|the country|the role|relocate to|join|agreement\w*|non-compete)\b/i.test(s)&&!alias(s)
 export function fieldInfo(f,p){
- const label=clean(f.label),name=alias(label)
- const manual=f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||['checkbox','manual','multi_value_multi_select'].includes(f.type)
- const include=p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio'].includes(name)
- return {name,manual,include,label}
+ const label=clean(f.label)
+ const semantic=meaning(label,f.context)
+ const blocked=/\b(reference|referee|emergency contact|parent|guardian|supervisor|referrer)\b/i.test(f.context||'')
+ const name=blocked?undefined:alias(label)||semantic.name||near(label,aliases)
+ const manual=blocked||f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||(f.type==='checkbox'&&!['enrolled','fullStudent','age18','relocation','travel','returning','remote'].includes(name))||['manual','multi_value_multi_select'].includes(f.type)
+ const include=p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio','website'].includes(name)
+ return {name,manual,include,label,reverse:semantic.reverse}
 }
 export function resolve(f,p,answers,id,company=''){
- const {name,manual,include,label}=fieldInfo(f,p)
+ const {name,manual,include,label,reverse}=fieldInfo(f,p)
  if(!include)return null
  const file=['file','input_file'].includes(f.type),resume=name==='resume'&&file
- if(manual||file&&!resume)return {...f,manual:true,value:'',source:'Manual'}
- const key=bankKey(label),localOnly=specific(label)||(!name&&company.length>2&&label.includes(company.toLowerCase()))
- const candidates=answers.filter(a=>bankKey(a.label)===key)
+ const document=file&&documents.includes(name)?name:null
+ if(manual||file&&!document)return {...f,manual:true,value:'',source:'Manual'}
+ const key=name&&!reverse?'field:'+name:bankKey(label),localOnly=perEmployer.has(name)||specific(label)||(!name&&company.length>2&&label.includes(company.toLowerCase()))
+ const candidates=answers.filter(a=>{
+   if(clean(a.label)===label||bankKey(a.label)===key)return true
+   const candidate=meaning(clean(a.label))
+   return name&&candidate.name===name&&!!candidate.reverse===!!reverse
+ })
  const scoped=candidates.filter(a=>a.scope===id)
  const pool=scoped.length?scoped:candidates.filter(a=>!a.scope&&!localOnly)
  const exact=pool.filter(a=>clean(a.label)===label)
  const values=new Set((exact.length?exact:pool).map(a=>a.value))
  const stored=values.size===1?[...values][0]:''
- const profile=resume?p.resume?.name:name==='full'?(p.first&&p.last?p.first+' '+p.last:''):name&&name!=='resume'?p[name]:''
- let value=choice(profile,f.choices,name),source='Profile'
- if(!value&&!file&&(!profile||exact.length)){
-   value=choice(stored,f.choices,name)
+ let profile=document?p[document]?.name:name==='full'?(p.first&&p.last?p.first+' '+p.last:''):name&&!documents.includes(name)?p[name]:''
+ if(name==='independentAuthorization')profile=p.authorized==='Yes'&&['Yes','No'].includes(p.sponsorship)?p.sponsorship==='Yes'?'No':'Yes':''
+ if(name==='gradMonth')profile=p.gradDate
+ if(name==='year'&&!profile)profile=p.gradDate?.slice(0,4)
+ if((perEmployer.has(name)||name==='coverLetter'&&p.forCompany)&&(!company||clean(company)!==clean(p.forCompany||'')))profile=''
+ if(reverse)profile=profile==='Yes'?'No':profile==='No'?'Yes':''
+ const mapped=pool.find(a=>a.mapping&&clean(a.label)===label)
+ if(mapped&&!name&&Object.hasOwn(p,mapped.mapping)&&typeof p[mapped.mapping]==='string')profile=p[mapped.mapping]
+ const select=value=>{
+   if(!value)return ''
+   if(f.type==='select-multiple'){
+     const options=value.split(/[,;\n]/).map(s=>choice(s.trim(),f.choices,name))
+     return options.every(Boolean)?[...new Set(options)].join('\n'):''
+   }
+   return choice(dateValue(value,f,name),f.choices,name)
+ }
+ if(!profile&&name==='gradDate'&&stored&&!/^\d{4}-\d\d-\d\d$/.test(stored)&&!exact.length)return {...f,value:'',source:'Needs your answer'}
+ let value=select(profile),source=mapped?'Learned mapping':'Profile'
+ if(!file&&!mapped&&(!value||scoped.length)&&(scoped.length||!profile||exact.length)){
+   value=select(stored)
    source=scoped.length?'This job':'Answer library'
  }
- return {...f,value,resume,localOnly,source:value?source:'Needs your answer',unrecognized:!name&&!file&&!localOnly&&!pool.length}
+ if(f.type==='checkbox'&&value!=='Yes')return {...f,value:'',manual:true,source:'Manual'}
+ return {...f,value,document,resume,localOnly,source:value?source:'Needs your answer',unrecognized:!name&&!file&&!localOnly&&!pool.length}
 }

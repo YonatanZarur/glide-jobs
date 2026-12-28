@@ -1,3 +1,4 @@
+import {extraFields,documents,mappingKeys} from './extension/profile.js'
 import {googleUser} from './firebase.mjs'
 import http from 'node:http'
 import fs from 'node:fs'
@@ -31,18 +32,23 @@ function current(state){
     const matches=search({...profile,year:''},state).filter(j=>Date.parse(j.posted)>Math.max(seen,now-7*86400000)&&!records.some(r=>r.id===j.id))
     if(matches.length)notices.push({title:'New matches',text:matches.length+' new roles match your preferences',time:now})
   }
-  return {email,profile:{...profile,resume:profile.resume?.name},records,answers,notices,seen}
+  return {email,profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},records,answers,notices,seen}
 }
 function saveProfile(state,b){
-  const p=Object.fromEntries(fields.map(k=>[k,str(b[k])]))
+  const p={...state.profile}
+  for(const key of fields)if(key in b)p[key]=str(b[key])
+  for(const {key,type} of extraFields)if(key in b)p[key]=str(b[key],type==='long'?12000:500)
   if(!['Full-time','Internship','Both'].includes(p.type)||!p.first||!p.last||!p.email)fail('Add your name, email and job type.')
-  p.companies=[...new Set((b.companies||[]).map(s=>str(s,80)).filter(Boolean))]
+  p.companies=b.companies===undefined?p.companies||[]:[...new Set((b.companies||[]).map(s=>str(s,80)).filter(Boolean))]
   if(p.companies.length>10)fail('Choose up to 10 companies.')
-  if(b.resume){
-    const raw=Buffer.from(str(b.resume.data,7100000),'base64')
-    if(raw.length>5242880||raw.subarray(0,5).toString()!=='%PDF-')fail('Choose a PDF résumé up to 5 MB.')
-    p.resume={name:str(b.resume.name,150),data:raw.toString('base64')}
-  }else if(!b.removeResume)p.resume=state.profile.resume
+  for(const key of documents){
+    if(b[key]){
+      const raw=Buffer.from(str(b[key].data,7100000),'base64')
+      if(raw.length>5242880||raw.subarray(0,5).toString()!=='%PDF-')fail('Choose a PDF up to 5 MB.')
+      p[key]={name:str(b[key].name,150),data:raw.toString('base64')}
+    }else if(b['remove'+key[0].toUpperCase()+key.slice(1)])delete p[key]
+  }
+  if(b.customLabel&&b.customValue)saveAnswers(state,[{label:b.customLabel,value:b.customValue}])
   state.profile=p
 }
 function saveAnswers(state,items,scope=''){
@@ -52,7 +58,7 @@ function saveAnswers(state,items,scope=''){
     const idScope=a.local||specific(label)?scope:''
     if(!scope&&specific(label)&&!state.answers.some(x=>x.uid===a.uid&&x.scope))fail('Save employer-specific answers from the job review screen.')
     const old=state.answers.find(x=>a.uid?x.uid===a.uid:clean(x.label)===clean(label)&&x.scope===idScope)
-    const item={label,value,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
+    const item={label,value,mapping:mappingKeys.includes(a.mapping)&&state.profile[a.mapping]===value?a.mapping:undefined,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
     if(old)Object.assign(old,item)
     else state.answers.push(item)
   }
@@ -95,15 +101,17 @@ function handle(state,action,b){
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
-      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const fields=b.fields.map((f,index)=>({index,label:str(f.label,1000),type:str(f.type),required:!!f.required,manual:!!f.manual,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
       const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
-      if(b.answers){
-        const allowed=select().filter(f=>!f.manual&&!f.resume&&!f.value)
-        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
+      if(b.answers?.length){
+        const allowed=select().filter(f=>!f.manual&&!f.document&&!f.value)
+        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)||f.type==='select-multiple'&&a.value.split('\n').every(s=>f.choices.includes(s))))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
       }
       const plan=select()
       r.missing=plan.filter(f=>!f.value).map(f=>f.label||'Unlabeled field')
-      return {aiHost:settings()?new URL(settings().url).hostname:null,account:state.email,plan,record:r,resume:b.fill&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
+      const files={}
+      if(b.fill)for(const f of plan)if(f.document&&f.value&&b.documents?.includes(f.document))files[f.document]=state.profile[f.document]
+      return {files,aiHost:settings()?new URL(settings().url).hostname:null,account:state.email,plan,record:r,resume:b.fill&&!b.documents&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
     }
     default:fail('Unknown action.',404)
   }
@@ -111,7 +119,7 @@ function handle(state,action,b){
 async function api(req,res,action){
   if(req.method!=='POST'||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')fail('Forbidden',403)
   let bytes=0,buf=[]
-  for await (const c of req){if((bytes+=c.length)>8000000)fail('File too large.',413);buf.push(c)}
+  for await (const c of req){if((bytes+=c.length)>23000000)fail('File too large.',413);buf.push(c)}
   let b
   try{b=JSON.parse(Buffer.concat(buf))}catch{fail('Invalid request')}
   let token=req.headers.cookie?.match(/(?:^|; )glide=([a-f0-9]+)/)?.[1]
@@ -129,7 +137,13 @@ async function api(req,res,action){
   const session=vault.session(token)
   const state=session?vault.read(session):null
   if(b.expectedUser!==undefined&&b.expectedUser!==state?.email)fail('Account changed. Refresh this page.',409)
-  if(action==='me')return state?current(state):{}
+  if(action==='me'){
+    if(b.forAutofill&&state){
+      const {profile,email,answers,records}=state
+      return {profile:{...profile,...Object.fromEntries(documents.map(k=>[k,profile[k]?.name]))},email,answers,records:records.map(({url,kind,id,title,company})=>({url,kind,id,title,company}))}
+    }
+    return state?current(state):{}
+  }
   if(action==='search'){
     const list=str(b.q)?search({sort:'Newest',days:'7',...b},state||{}):[]
     return {items:list.slice(0,Math.min(20000,Number(b.limit)||12)).map(summary),total:list.length,refreshing,lastUpdate}
@@ -173,6 +187,10 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
   try{
     if(req.headers.host!==host)fail('Use http://'+host,403)
+    if(req.method==='GET'&&req.url==='/profile.js'){
+      res.setHeader('Content-Type','text/javascript; charset=utf-8')
+      return res.end(fs.readFileSync(new URL('./extension/profile.js',import.meta.url)))
+    }
     const file=Object.hasOwn(files,req.url)&&files[req.url]
     if(file&&req.method==='GET'){
       res.setHeader('Content-Type',file[1]+'; charset=utf-8')

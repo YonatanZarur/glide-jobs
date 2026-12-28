@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Click on a trusted application to fill known answers immediately. Review before submitting.",
   "action": {
     "default_popup": "popup.html",

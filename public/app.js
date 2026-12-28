@@ -1,3 +1,4 @@
+import {sections,documents,mappingKeys} from '/profile.js'
 
 const $=s=>document.querySelector(s), main=$('#main'), modal=$('#modal')
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -85,15 +86,31 @@ const modes=[['','Any arrangement'],'Remote','Hybrid','In-person']
 const levels=[['','Any level'],'Student','Entry level','Senior']
 const sponsors=[['','Any policy'],'Sponsorship offered','No sponsorship']
 const selectedJobs=new Map()
+const selectionKey=()=>'glide-selection:'+user.email
+function rememberSelection(){
+ if(authenticated())sessionStorage.setItem(selectionKey(),JSON.stringify([...selectedJobs.keys()]))
+}
+function restoreSelection(){
+ uploadSelection.clear()
+ selectedJobs.clear()
+ if(authenticated())for(const id of JSON.parse(sessionStorage.getItem(selectionKey())||'[]'))
+   if(record(id)?.kind!=='applied')selectedJobs.set(id,{id})
+}
+const uploadSelection=new Set()
 function batchBar(){
  const bar=$('#batch')
  if(!bar)return
  const count=selectedJobs.size
  bar.hidden=!list.length&&!count
- bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Select roles across companies. Review each application before submission.</div></div><div class="row">'+
-   (count?button('Clear','unpick','link'):'')+button('Select visible','pickall')+
+ bar.innerHTML='<div><strong>'+count+' selected</strong><div class="small">Select roles across companies. Review each application before submission.</div>'+
+   (count?documents.filter(k=>profile()[k]).map(k=>'<label class="small"><input type="checkbox" data-doc="'+k+'" '+(uploadSelection.has(k)?'checked':'')+'> Attach '+({resume:'résumé',coverLetter:'cover letter',transcript:'transcript'})[k]+' </label>').join(''):'')+'</div><div class="row">'+
+   (count?button('Clear','unpick','link'):'')+(list.length?button('Select All','pickall'):'')+
    (count?button('Autofill '+count+(count===1?' role':' roles'),'batch','primary'):'')+'</div>'
 }
+document.addEventListener('change',e=>{
+ const doc=e.target.dataset.doc
+ if(doc)e.target.checked?uploadSelection.add(doc):uploadSelection.delete(doc)
+})
 function pick(id){
  if(selectedJobs.has(id))selectedJobs.delete(id)
  else{
@@ -104,7 +121,7 @@ function pick(id){
  updateSelection()
 }
 function updateSelection(){
- batchBar()
+ rememberSelection();batchBar()
  for(const b of document.querySelectorAll('[data-act="pick"]')){
    const on=selectedJobs.has(b.dataset.v)
    b.setAttribute('aria-pressed',String(on))
@@ -113,10 +130,10 @@ function updateSelection(){
 }
 function launchBatch(){
  const ids=[...selectedJobs.keys()]
- if(!ids.length)return
+ if(!ids.length||ids.length>25&&!confirm('Open '+ids.length+' employer tabs?'))return
  const timer=setTimeout(()=>toast('Reload Glide Autofill in Chrome Extensions and refresh this page to connect.'),1500)
  window.addEventListener('glide:opened',()=>clearTimeout(timer),{once:true})
- window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify(ids)}))
+ window.dispatchEvent(new CustomEvent('glide:batch',{detail:JSON.stringify({ids,attach:[...uploadSelection]})}))
 }
 function discover(){
  const suggested=page==='suggested'
@@ -254,14 +271,24 @@ function editProfile(next){
  ${select('Are you legally authorized to work in the United States?','authorized',yesNo,p.authorized)}
  ${select('Will you now or in the future require sponsorship for employment visa status in the United States?','sponsorship',yesNo,p.sponsorship)}
  <p class="small">For other countries, save the exact authorization question in your answer library.</p>
+ <details><summary>Cover letter and transcript</summary>
+ <div class="stack">${['coverLetter','transcript'].map(key=>{
+   const label=key==='coverLetter'?'Cover letter':'Transcript'
+   return (p[key]?`<label><input type="checkbox" name="remove${key[0].toUpperCase()+key.slice(1)}"> Remove ${esc(p[key])}</label>`:'')+field(label+' (PDF up to 5 MB)',key,'','file','','accept=".pdf,application/pdf"')
+ }).join('')}</div></details>
+ ${sections.map(([heading,rows])=>`<details><summary>${esc(heading)}</summary><div class="two">${rows.map(({key,label,type})=>type==='long'?area(label,key,p[key]):type==='yes'?select(label,key,yesNo,p[key]):input(label,key,type,'',type==='number'?'min="0" step="any"':'')).join('')}</div></details>`).join('')}
+ <details><summary>Custom question</summary>${field('Question','customLabel')}${area('Reusable answer','customValue')}<small>Edit custom questions in the answer library.</small></details>
  <h3 class="section">Autofill settings</h3>
- ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus LinkedIn, GitHub and portfolio'],['all','All supported questions, including optional fields']],p.scope)}
+ ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
  <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. Review your information on the employer’s website before submitting.</div>`,
  'Save profile',async (b,form)=>{
    if(!b.type){form.elements.type.focus();throw Error('Choose a job type.')}
    b.companies=b.companies.split(/[\n,]/).map(s=>s.trim()).filter(Boolean)
-   if(b.resume.size>5242880)throw Error('Your résumé must be 5 MB or smaller.')
-   b.resume=b.resume.size?await readFile(b.resume):null
+   if(!!b.customLabel.trim()!==!!b.customValue.trim())throw Error('Complete both custom fields or leave them empty.')
+   for(const k of documents){
+     if(b[k].size>5242880)throw Error('Each PDF must be 5 MB or smaller.')
+     b[k]=b[k].size?await readFile(b[k]):null
+   }
    user=await api('profile',b)
    navigate(page);toast('Profile saved')
    if(next)await next()
@@ -276,11 +303,11 @@ function account(){
 }
 function library(){
  show('Answer library',`<p class="small">Glide matches exact questions and common wording variations without AI. Profile information takes priority. For sensitive or employer-specific questions, save an answer for just that job.</p>
- ${user.answers.map(a=>`<div class="record stack"><div><strong>${esc(a.label)}</strong><p>${esc(a.value)}</p><small>${a.scope?esc(record(a.scope)?.title):'All jobs'}</small></div><div class="row">${button('Edit','answer','link',a.uid)}${ib('trash','forget','Delete answer',a.uid)}</div></div>`).join('')}`,'',null,button('Add answer','answer','primary'))
+ ${user.answers.map(a=>`<div class="record stack"><div><strong>${esc(a.label)}</strong><p>${esc(a.mapping?profile()[a.mapping]||'Profile field empty':a.value)}</p><small>${a.mapping?'Linked to '+esc(a.mapping)+' · ':''}${a.scope?esc(record(a.scope)?.title):'All jobs'}</small></div><div class="row">${button('Edit','answer','link',a.uid)}${ib('trash','forget','Delete answer',a.uid)}</div></div>`).join('')}`,'',null,button('Add answer','answer','primary'))
 }
 function editAnswer(uid){
  const a=user.answers.find(i=>i.uid===uid)
- show(a?'Edit answer':'New answer',area('Exact question','label',a?.label,'','required maxlength="1000"')+area('Your answer','value',a?.value,'','required maxlength="12000"'),'Save answer',async v=>{user=await api('answer',{...v,uid});library()})
+ show(a?'Edit answer':'New answer',area('Exact question','label',a?.label,'','required maxlength="1000"')+select('Use a profile field or a fixed answer','mapping',[['','Fixed answer'],...mappingKeys],a?.mapping)+area('Your answer','value',a?.value,'','maxlength="12000"'),'Save answer',async v=>{if(v.mapping)v.value=profile()[v.mapping]||'';user=await api('answer',{...v,uid});library()})
 }
 async function alerts(){
  user=await api('me');header()
@@ -371,7 +398,14 @@ async function action(k,v){
    navigate('suggested')
  })
  case 'pick':return pick(v)
- case 'pickall':for(const j of list)if(!selectedJobs.has(j.id))selectedJobs.set(j.id,j);return updateSelection()
+ case 'pickall':{
+   const key=serial
+   const res=await api('search',{sort:'Newest',days:'7',...filters,limit:20000})
+   if(key!==serial)return toast('Search changed. Select again.')
+   for(const j of res.items)if(record(j.id)?.kind!=='applied')selectedJobs.set(j.id,{id:j.id})
+   if(res.items.length<res.total)toast('Selected the first '+res.items.length+' results. Narrow your search for more.')
+   return updateSelection()
+ }
  case 'unpick':selectedJobs.clear();return updateSelection()
  case 'batch':return requireUser(launchBatch)
  case 'find':case 'apply':return navigate(k)
@@ -386,8 +420,8 @@ async function action(k,v){
  case 'library':return library()
  case 'answer':return editAnswer(v)
  case 'forget':user=await api('forget',{uid:v});return library()
- case 'logout':selectedJobs.clear();user=await api('logout');filters={};return navigate('find')
- case 'delete':return show('Delete your account?','<p>This permanently removes your profile, résumé, answers, saved jobs and application history from Glide.</p>','Delete all my data',async()=>{user=await api('delete');selectedJobs.clear();filters={};navigate('find')})
+ case 'logout':uploadSelection.clear();sessionStorage.removeItem(selectionKey());selectedJobs.clear();user=await api('logout');filters={};return navigate('find')
+ case 'delete':return show('Delete your account?','<p>This permanently removes your profile, résumé, answers, saved jobs and application history from Glide.</p>','Delete all my data',async()=>{sessionStorage.removeItem(selectionKey());user=await api('delete');selectedJobs.clear();filters={};navigate('find')})
  case 'filters':return filterDialog()
  case 'clear':filters={};limit=12;return navigate(page)
  case 'chip':delete filters[v];return navigate(page)
@@ -416,12 +450,13 @@ modal.addEventListener('close',()=>{if(!modal.open){modal.innerHTML='';if(page==
 async function sync(){
  const previous=user
  user=await api('me')
- if(previous.email!==user.email){selectedJobs.clear();filters={};navigate('find');return}
+ if(previous.email!==user.email){restoreSelection();filters={};navigate('find');return}
  header()
  if(user.notices?.some(n=>n.time>user.seen&&!previous.notices?.some(m=>m.id===n.id&&m.text===n.text)))toast('New notification · Check the bell for details')
  if(!modal.open&&page==='jobs')myJobs()
 }
 user=await api('me')
+restoreSelection()
 navigate('find')
 window.addEventListener('focus',()=>sync().catch(error))
 setInterval(()=>sync().catch(error),60000)

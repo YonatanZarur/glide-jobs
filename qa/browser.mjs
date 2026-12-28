@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {gzipSync} from 'node:zlib'
+import https from 'node:https'
+import {createPublicKey,createHash} from 'node:crypto'
+import {spawn,execFileSync} from 'node:child_process'
+import {once} from 'node:events'
+import {createRequire} from 'node:module'
+import {identity} from '../jobs.mjs'
+const require=createRequire(import.meta.url)
+const {chromium}=require(process.env.GLIDE_PLAYWRIGHT||'playwright')
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'glide-browser-'))
+const ext=path.join(root,'extension')
+fs.cpSync('extension',ext,{recursive:true})
+fs.mkdirSync(root+'/.data')
+fs.symlinkSync(path.resolve('public'),root+'/public')
+const port=String(21600+Math.floor(Math.random()*15000))
+const base='http://127.0.0.1:'+port+'/'
+for(const f of ['background.js','engine.js','bridge.js']){
+ const file=ext+'/'+f
+ fs.writeFileSync(file,fs.readFileSync(file,'utf8').replaceAll('127.0.0.1:4317','127.0.0.1:'+port))
+}
+const manifest=JSON.parse(fs.readFileSync(ext+'/manifest.json'))
+if(!process.env.GLIDE_CHECK_PERMISSIONS)manifest.host_permissions.push('https://external.glide.test/*',...['greenhouse','lever','workday','ashby','smartrecruiters','manual','redirect','popup','conditional','login','broken','embed','unknown','validation'].map(s=>'https://'+s+'.glide.test/*'))
+fs.writeFileSync(ext+'/manifest.json',JSON.stringify(manifest))
+const platforms=['greenhouse','lever','workday','ashby','smartrecruiters','manual','redirect','popup','conditional','login','broken','embed','unknown','validation']
+const jobs=platforms.map((p,i)=>{
+ const url='https://'+p+'.glide.test/jobs/'+i
+ return {id:identity(url),company:p,title:'Engineering Intern '+p,slug:p,type:'Internship',posted:new Date().toISOString(),years:[],description:'Test',location:'Mock',url}
+})
+fs.writeFileSync(root+'/.data/listings.gz',gzipSync(JSON.stringify({time:Date.now(),listings:jobs})))
+const server=spawn(process.execPath,[path.resolve('server.mjs')],{cwd:root,env:{PATH:process.env.PATH,GLIDE_OFFLINE:'1',PORT:port,GLIDE_DATA:root+'/users'}})
+server.stderr.pipe(process.stderr)
+let browser,q,app,mock
+const received=[],errors=[]
+const click=(p,name)=>p.getByRole('button',{name,exact:true}).first().click({timeout:5000})
+const pause=ms=>new Promise(r=>setTimeout(r,ms))
+const wait=async(fn,msg,timeout=13000)=>{
+ for(let end=Date.now()+timeout;Date.now()<end;){if(await fn())return;await pause(120)}
+ throw Error(msg)
+}
+const common='<label>First name<input required name="first"></label><label>Last name<input required name="last"></label><label>Email<input name="email" required type="email"></label>'
+function fixture(p,route){
+ const start=route.startsWith('/jobs/')
+ if(start&&p==='manual')return '<a href="https://external.glide.test/apply">Apply</a>'
+ if(start&&p==='popup')return '<button onclick="window.open(\'/apply\')">Apply now</button>'
+ if(start&&p==='redirect')return '<a href="/redirect">Apply</a>'
+ if(start&&p==='login')return '<input type=password><button onclick="location.href=\'/apply\'">Mock sign in</button>'
+ if(p==='broken')return '<div data-sitekey="mock">Verification required</div>'
+ if(p==='embed'&&start)return '<iframe width="600" height="420" src="/embedded"></iframe>'
+ const extras={
+ greenhouse:'<label>State<select required name="state"><option value="">Select one</option><option value="MA">Massachusetts</option><option value="NJ">New Jersey</option></select></label><label>LinkedIn<input type="url" name="link" required></label>',
+ lever:'<label>Résumé<input type="file" required name="resume"></label><label>Cover letter<input type="file" required name="cover"></label><label>Transcript<input type="file" required name="transcript"></label>',
+ workday:'<div data-automation-id="formField-school"><label for="school">School or University *</label><input id="school" role="combobox" required aria-controls="menu" aria-expanded="false" autocomplete="off"><input type=hidden name="school"><ul id="menu" role="listbox" hidden><li role="option">Example Community College</li><li role="option">Example University</li></ul></div><script>school.oninput=()=>{menu.hidden=false;school.setAttribute("aria-expanded","true")};menu.onclick=e=>{document.querySelector("[name=school]").value=e.target.textContent==="Example University"?"uni42":"wrong";menu.hidden=true;school.setAttribute("aria-expanded","false")}</script>',
+ ashby:'<label>Technical skills<select required name="skills" multiple><option>Rust</option><option>Python</option><option>SQL</option></select></label><label>I am currently enrolled<input type=checkbox required name="enrolled"></label><label>When will you finish university?<input name=grad type=date required></label>',
+ smartrecruiters:'<fieldset><legend>Are you legally authorized to work in the US? *</legend><label><input type=radio required name=auth value=yes>Yes</label><label><input type=radio name=auth value=no>No</label></fieldset><label>Tell us about yourself<textarea name=about required></textarea></label>',
+ conditional:'<label>Are you willing to relocate?<select required name=move onchange="document.querySelector(\'#extra\').hidden=false"><option value="">Choose</option><option>Yes</option><option>No</option></select></label><div hidden id=extra><label>City<input required name=city></label></div><button type=button onclick="location.href=\'/step-2\'">Next</button>',
+ unknown:'<label>Preferred editor<input name=editor required></label>',
+ validation:'<div class="grecaptcha-badge"><div data-sitekey="mock">Badge</div></div><label for="degree">Degree *</label><button type=button aria-haspopup=listbox aria-expanded=false id=degree data-automation-id=selectWidget aria-controls=degrees onclick="degrees.hidden=!degrees.hidden;this.setAttribute(\'aria-expanded\',String(!degrees.hidden))">Select One</button><input type=hidden name=degree><ul id=degrees role=listbox hidden><li role=option>Master’s Degree</li><li role=option onclick="degree.innerText=this.innerText;document.querySelector(\'[name=degree]\').value=\'BS\';degrees.hidden=true;degree.setAttribute(\'aria-expanded\',\'false\')">Bachelor’s Degree</li></ul><label>City<input required name=city onblur="if(!window.rebuilt){window.rebuilt=true;setTimeout(()=>{let b=this.cloneNode();b.value=\'\';this.replaceWith(b)},75)}"></label>'
+ }
+ const content=route==='/step-2'?'<label>When do you expect to complete your degree?<input name=grad required type=month></label>':common+(extras[p]||'')
+ return '<!doctype html><title>'+p+'</title><h1>Engineering Intern</h1><form method=post action=/submitted enctype="multipart/form-data">'+content+'<button type=submit>Submit application</button></form><script>document.addEventListener("submit",e=>{e.preventDefault();fetch("/submitted",{method:"POST",body:JSON.stringify([...new FormData(e.target)].map(([k,v])=>[k,v instanceof File?v.name:v]))})})</script>'
+}
+try{
+ await once(server.stdout,'data')
+ const key=root+'/key.pem',cert=root+'/cert.pem'
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=*.glide.test','-keyout',key,'-out',cert],{stdio:'ignore'})
+ const pin=createHash('sha256').update(createPublicKey(fs.readFileSync(cert)).export({type:'spki',format:'der'})).digest('base64')
+ mock=https.createServer({key:fs.readFileSync(key),cert:fs.readFileSync(cert)},(req,res)=>{
+   const p=req.headers.host.split('.')[0]
+   if(!platforms.includes(p)&&p!=='external'){res.writeHead(404);res.end();return}
+   if(req.url==='/redirect'){res.writeHead(302,{location:'/apply'});res.end();return}
+   if(req.url==='/submitted'){
+     let body=''
+     req.on('data',c=>body+=c)
+     req.on('end',()=>{received.push([p==='external'?'manual':p,JSON.parse(body)]);res.end('ok')})
+     return
+   }
+   res.setHeader('Content-Type','text/html; charset=utf-8')
+   res.end(fixture(p==='external'?'manual':p,req.url))
+ })
+ mock.listen(0,'127.0.0.1')
+ await once(mock,'listening')
+ browser=await chromium.launchPersistentContext(root+'/chrome',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--no-first-run','--disable-background-networking','--no-proxy-server','--host-resolver-rules=MAP *.glide.test 127.0.0.1:'+mock.address().port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+pin]})
+ browser.on('page',page=>page.on('pageerror',e=>errors.push(e.message)))
+ app=await browser.newPage()
+ app.setDefaultTimeout(5000)
+ await app.goto(base)
+ const api=(action,b={})=>app.evaluate(async([action,b])=>{const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const result=await response.json();if(!response.ok)throw Error(result.error);return result},[action,b])
+ await api('register',{email:'mock@example.org',password:'isolated-example-password'})
+ await app.reload()
+ await click(app,'My profile')
+ await click(app,'Edit profile & autofill settings')
+ const field=k=>app.locator('dialog [name="'+k+'"]')
+ await field('type').selectOption('Internship')
+ for(const [k,v] of Object.entries({first:'Ana',last:'Doe',q:'Engineering',city:'Boston',state:'MA',school:'Example University',degree:'B.S.',linkedin:'https://example.org/profile'}))await field(k).fill(v)
+ for(const section of ['Academic details','Experience and skills','Short answers','Cover letter and transcript'])await app.locator('summary').filter({hasText:section}).click()
+ for(const [k,v] of Object.entries({gradDate:'2028-05-15',skills:'Python, SQL',about:'Mock student.'}))await field(k).fill(v)
+ for(const k of ['relocation','authorized','enrolled'])await field(k).selectOption('Yes')
+ for(const k of ['resume','coverLetter','transcript'])await field(k).setInputFiles({name:k+'.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-fixture-'+k)})
+ await click(app,'Save profile')
+ await app.locator('dialog').waitFor({state:'hidden'})
+ await app.reload();await click(app,'My profile');await click(app,'Edit profile & autofill settings')
+ assert.equal(await field('gradDate').inputValue(),'2028-05-15')
+ await field('city').fill('Cambridge')
+ await click(app,'Save profile')
+ await app.locator('dialog').waitFor({state:'hidden'})
+ const {profile}=await api('me')
+ assert.equal(profile.city,'Cambridge')
+ assert.equal(profile.transcript,'transcript.pdf')
+ console.log('PASS profile create/edit/reload + 3 PDFs')
+ await click(app,'Suggested')
+ await click(app,'Select All')
+ await app.getByText('14 selected',{exact:true}).waitFor()
+ await app.locator('.pick').first().click()
+ await app.getByText('13 selected',{exact:true}).waitFor()
+ await app.locator('.pick').first().click()
+ await app.reload()
+ await click(app,'Suggested')
+ for(const k of ['resume','coverLetter','transcript'])await app.locator('[data-doc="'+k+'"]').check()
+ await click(app,'Autofill 14 roles')
+ await wait(()=>q=browser.pages().find(p=>p.url().includes('batch.html')),'queue did not open')
+ q.setDefaultTimeout(5000)
+ await q.locator('article').first().waitFor()
+ console.log('PASS select all, deselect, select, refresh')
+
+ const card=p=>q.locator('article').filter({has:q.locator('h2').filter({hasText:'· '+p})})
+ const state=p=>card(p).locator('.status').innerText()
+ const tab=p=>browser.pages().find(page=>page.url().startsWith('https://'+p+'.glide.test/'))
+ await pause(1800)
+ console.log('Running',await q.locator('#status').innerText())
+ await wait(()=>platforms.every(p=>tab(p)),'missing employer tabs',10000)
+ if(process.env.GLIDE_CHECK_PERMISSIONS){
+   await q.getByRole('button',{name:'Allow site access and fill'}).waitFor()
+   assert.equal(await tab('greenhouse').locator('[name=first]').inputValue(),'')
+   assert.equal(received.length,0)
+   console.log('PASS fresh permissions, 14 tabs opened, no data released')
+ }else{
+ await wait(async()=>/Waiting for Apply/.test(await state('manual'))&&/Waiting for Login/.test(await state('login')),'waiting states')
+ await tab('broken').close()
+ await wait(async()=>/Failed/.test(await state('broken')),'closed job isolated')
+ await click(card('broken'),'Retry')
+ await wait(async()=>/Waiting for Login/.test(await state('broken')),'retry')
+ for(const p of ['manual','popup','redirect','login'])await tab(p).locator('a,button').first().click()
+ await wait(async()=>/Needs Information/.test(await state('unknown')),'unknown not detected')
+ await card('unknown').locator('textarea').fill('Editor A')
+ await click(card('unknown'),'Save and fill answers')
+ await wait(async()=>/Ready for Review/.test(await state('unknown')),'unknown not saved')
+ await wait(async()=>await tab('conditional').locator('[name=city]').inputValue()==='Cambridge','conditional')
+ await click(tab('conditional'),'Next')
+ await wait(async()=>await tab('conditional').locator('[name=grad]').inputValue()==='2028-05','step two')
+ console.log('PASS conditional, steps and saved unknown')
+ await wait(async()=>/Ready for Review/.test(await state('popup')),'popup')
+ await pause(1000)
+ for(const p of platforms.filter(p=>p!=='broken'))if(!/Ready for Review/.test(await state(p)))console.log('pending',p,await card(p).innerText())
+ for(const p of platforms.filter(p=>p!=='broken'))assert.match(await state(p),/Ready for Review/,p)
+ assert.equal(received.length,0)
+ console.log('PASS manual apply, popup, login, redirect, isolated batch')
+ await tab('unknown').reload()
+ await wait(async()=>await tab('unknown').locator('[name=editor]').inputValue()==='Editor A','learned answer not reused')
+ await click(card('broken'),'Pause');assert.match(await state('broken'),/Paused/)
+ await q.reload()
+ await wait(async()=>q.locator('article .status').count().then(n=>n===14),'restore')
+ await wait(async()=>/Paused/.test(await state('broken')),'restore pause')
+ await click(card('broken'),'Resume')
+ await wait(async()=>/Waiting for Login/.test(await state('broken')),'resume')
+ await click(card('broken'),'Cancel')
+ await wait(async()=>/Ready for Review/.test(await state('unknown')),'restore automatic')
+ await pause(1300)
+ const pages=browser.pages().filter(p=>new URL(p.url()).hostname.endsWith('.glide.test'))
+ assert.equal(pages.length,15,JSON.stringify(pages.map(p=>p.url())))
+ assert.equal(received.length,0)
+ const checks={greenhouse:{state:'MA',link:profile.linkedin},lever:{resume:'resume.pdf',cover:'coverLetter.pdf',transcript:'transcript.pdf'},workday:{school:'uni42'},ashby:{skills:['Python','SQL'],enrolled:'on',grad:profile.gradDate},smartrecruiters:{auth:'yes',about:'Mock student.'},manual:{},redirect:{},popup:{},login:{},conditional:{grad:'2028-05'},embed:{},unknown:{editor:'Editor A'},validation:{city:'Cambridge',degree:'BS'}}
+ let count=0
+ for(const [p,extra] of Object.entries(checks)){
+   const page=p==='manual'?tab('external'):p==='popup'?pages.find(t=>t.url().includes('popup.glide.test/apply')):tab(p)
+   const frame=p==='embed'?page.frames()[1]:page.mainFrame()
+   const data=await frame.locator('form').evaluate(f=>[...new FormData(f)].map(([k,v])=>[k,v instanceof File?v.name:v]))
+   const expected=p==='conditional'?extra:{first:'Ana',last:'Doe',email:'mock@example.org',...extra}
+   for(const [k,v] of Object.entries(expected)){
+     assert.deepEqual(data.filter(([key])=>key===k).map(([,v])=>v),[v].flat(),p+' '+k)
+     count++
+   }
+ }
+ console.log('PASS '+count+' registered values on 13 mock forms, restored queue and no duplicate tabs')
+ const me=await api('me')
+ assert.equal(me.answers.find(a=>a.label==='Preferred editor')?.value,'Editor A')
+ assert.ok(!me.records.some(r=>r.usage?.calls))
+ assert.equal(received.length,0)
+ for(const p of ['greenhouse','manual']){
+   await card(p).getByText('Review final form for submission').click()
+   await card(p).locator('details label input').check()
+ }
+ q.once('dialog',d=>d.dismiss())
+ await q.locator('button').filter({hasText:'Submit reviewed applications'}).click()
+ assert.equal(received.length,0)
+ q.once('dialog',d=>d.accept())
+ await q.locator('button').filter({hasText:'Submit reviewed applications'}).click()
+ await wait(()=>received.length===2,'no mock submission')
+ for(const [p,fields] of received){
+   assert.ok(['manual','greenhouse'].includes(p))
+   assert.deepEqual(Object.fromEntries(fields),{first:'Ana',last:'Doe',email:'mock@example.org',...checks[p]})
+   assert.equal(received.filter(([name])=>name===p).length,1)
+ }
+ assert.deepEqual(errors,[])
+ console.log('PASS 2 approved mock posts, none before approval. AI calls 0.')
+ }
+} catch(e){
+ if(q)console.log('Queue:',await q.locator('#status').textContent(),await q.locator('.status').allTextContents())
+ console.log('Browser errors',errors.slice(0,5))
+ throw e
+}finally{await browser?.close();server.kill();mock?.close();fs.rmSync(root,{recursive:true,force:true})}

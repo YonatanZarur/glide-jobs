@@ -1,0 +1,6 @@
+- [x] Inspect 1.3.0 and research internship forms
+- [x] Profile, documents, matching and approved memory
+- [x] Field registration and post-render verification
+- [x] Persistent queue and navigation tracking
+- [x] Isolated Chromium workflow and platform fixtures
+- [x] 23 regressions, 51 mock values and two approved mock posts. Live checks read-only. Workday and Ashby lacked visible forms, SmartRecruiters required verification.
