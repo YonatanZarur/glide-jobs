@@ -51,6 +51,8 @@ export const sensitive=/authori[sz]|eligible|eligibility|sponsor|visa|citizen|re
 const danger=/select and confirm|password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attest|declaration|declare|privacy|consent|terms (of|and)|agree|certif(y|ies)|acknowledge|i confirm|truthful|accurate and complete|understand that|background check|electronic sign|accept the|penalty of perjury/i
 const conflict=/\b(no|not|never|without|except|other than|former|previous|prior|past|reference|emergency|guardian|parent|alternate|supervisor|manager|referrer|high school|spouse|recruiter|preferred location)\b|n['’]t\b/i
 export const prototypes=Object.fromEntries(['school','major','graduation','year','degree','enrollment','availability','email','phone','linkedin','github','skills','languages','experience','city','preferred','gpa','portfolio'].map(k=>[k,mappings[k].slice(0,10)]))
+// Restrict embedding-based school recommendations to requests for the institution itself.
+const attendance=/^(?:where are you (?:currently )?(?:studying|attending) (?:college|university|school)|(?:name of (?:the |your )?)?(?:academic |educational )?(?:college|university|school|institution) (?:you (?:currently )?attend|currently attended)|(?:which|what) (?:academic |educational )?(?:college|university|school|institution) do you (?:study at|attend))$/
 const anchors={school:/^(?:name of |the |current |which |what )?(?:academic |educational )?(?:school|university|college|institution)(?: name| you (?:currently )?attend| of attendance)?$/,graduation:/graduat|(?:complet|finish).*(degree|studies)|degree.*complet/,major:/major|field of study|discipline/,gpa:/gpa|grade point/,linkedin:/linkedin/,github:/github/,email:/e-?mail/,phone:/mobile|telephone|phone/}
 function contextual(f){
  const l=normalize(f.label), section=clean(f.section)
@@ -81,8 +83,8 @@ function contextual(f){
    if(typeof key==='string')return ['employment',key]
  }
  if(edu){
-   const key=({'start date':'enrollment','end date':'graduation','institution':'school','name':'school','start date year':'enrollment','end date year':'graduation','start date month':'enrollment','end date month':'graduation'})[l]||alias(l)
-   if(['enrollment','school','graduation','major','degree','gpa','minor'].includes(key))return ['education',key]
+   const key=({'school location':'schoolLocation','university location':'schoolLocation','institution location':'schoolLocation','school address':'schoolAddress','university address':'schoolAddress','degree completed':'degreeCompleted','have you completed your degree':'degreeCompleted','start date':'enrollment','end date':'graduation','institution':'school','name':'school','start date year':'enrollment','end date year':'graduation','start date month':'enrollment','end date month':'graduation'})[l]||alias(l)
+   if(['enrollment','school','graduation','major','degree','gpa','minor','degreeCompleted','schoolLocation','schoolAddress'].includes(key))return ['education',key]
  }
  if(l==='country'&&/address|residence|contact information/.test(section))return ['', 'country']
  if(l==='country'&&/phone/.test(section))return ['', 'phoneCode']
@@ -119,7 +121,9 @@ export function intent(f,p,reverse){
    const {score,margin,key:candidate,method}=prediction
    const corroborated=alias(f.hint)===candidate||alias(f.attributes)===candidate||f.choices?.length&&f.choices.some(c=>clean(c)===clean(p[candidate]))
    const unsafe=/\b(and|or|when did|year|month|location|code|type|number of|id|whether|did you|do you|are you|can you|have you|is your|does|was|before|after|by|work email|school email|personal phone or|link to a|minimum|scale|on a|major gpa)\b/.test(label)
-   if(!unsafe&&margin>=.10&&(method==='Spelling'||anchors[candidate]?.test(label)&&
+   if(candidate==='school'&&attendance.test(label)&&margin>=.10&&score>=.70){
+     key=candidate;confidence=score
+   }else if(!unsafe&&margin>=.10&&(method==='Spelling'||anchors[candidate]?.test(label)&&
      (score>=.77||score>=.68&&corroborated))){
      key=candidate;confidence=score
    }

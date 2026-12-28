@@ -1,33 +1,56 @@
 // Only equivalent terms within a field are interchangeable. Never rank by substring.
 const normalize=s=>s.normalize('NFKC').toLowerCase().trim().replace(/[’'.]/g,'').replace(/[^\p{L}\p{N}+#]+/gu,' ').trim()
-export const states='AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|DC District of Columbia|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming'.split('|').map(s=>[s.slice(0,2),s.slice(3),s,s.slice(3)+' '+s.slice(0,2)])
+export const states='AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|DC District of Columbia|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming|PR Puerto Rico|VI US Virgin Islands|GU Guam|AS American Samoa|MP Northern Mariana Islands'.split('|').map(s=>[s.slice(0,2),s.slice(3),s,s.slice(3)+' '+s.slice(0,2)])
+for(const row of states)row.push('US-'+row[0],row[1]+' ('+row[0]+')')
+for(const [country,list] of Object.entries({
+ CA:'AB Alberta|BC British Columbia|MB Manitoba|NB New Brunswick|NL Newfoundland and Labrador|NS Nova Scotia|NT Northwest Territories|NU Nunavut|ON Ontario|PE Prince Edward Island|QC Quebec|SK Saskatchewan|YT Yukon',
+ AU:'ACT Australian Capital Territory|NSW New South Wales|NT Northern Territory|QLD Queensland|SA South Australia|TAS Tasmania|VIC Victoria|WA Western Australia'
+}))for(const item of list.split('|')){
+ const [code,...words]=item.split(' '),name=words.join(' ')
+ states.push([code,name,country+'-'+code,name+' ('+code+')',code+' '+name])
+}
+const display=new Intl.DisplayNames(['en'],{type:'region',fallback:'none'})
+const countries=[]
+for(let i=0;i<676;i++){
+ const code=String.fromCharCode(65+Math.floor(i/26),65+i%26)
+ const name=display.of(code)
+ if(name&&!['US','GB','CA','ZZ'].includes(code))countries.push([code,name,name+' '+code])
+}
 const groups={
  state:states,
  phoneCountry:[['US','USA','United States','United States of America','United States +1','United States of America +1','United States of America (+1)','United States (+1)','+1 United States','United States (US) +1'],['Canada','Canada (+1)','+1 Canada']],
  gradMonth:'January February March April May June July August September October November December'.split(' ').map((m,i)=>[m,m.slice(0,3),String(i+1),String(i+1).padStart(2,'0')]),
- country:[['US','USA','United States','United States of America','United States US','United States USA'],['UK','GB','United Kingdom','United Kingdom GB'],['CA','Canada','Canada CA']],
+ country:[['US','USA','United States','United States of America','United States US','United States USA'],['UK','GBR','GB','United Kingdom','United Kingdom GB'],['CA','CAN','Canada','Canada CA'],...countries],
  phoneType:[['Mobile','Cell','Cellular','Cell phone','Mobile phone','Mobile telephone'],['Home','Home phone'],['Business','Work','Work phone']],
- degree:[['Bachelors','Bachelor','Bachelor’s degree','Baccalaureate','Bachelor Degree','Bachelors Degree BA BS','Bachelors Degree BS BA','Bachelors or Equivalent'],['Masters','Master','Master’s degree','Master Degree','Masters Degree MA MS'],['Associate','Associates','Associate degree','Associates degree'],['PhD','Doctor of Philosophy'],['BS','BSc','Bachelor of Science','Bachelor of Science BS'],['BA','Bachelor of Arts','Bachelor of Arts BA'],['MS','MSc','Master of Science','Master of Science MS']],
+ degree:[['Bachelors','Undergraduate Bachelor’s Degree','Bachelor','Bachelor’s degree','Baccalaureate','Bachelor Degree','Bachelors Degree BA BS','Bachelors Degree BS BA','Bachelors or Equivalent'],['Masters','Master','Master’s degree','Master Degree','Masters Degree MA MS'],['Associate','Associates','Associate degree','Associates degree'],['PhD','Doctor of Philosophy'],['BS','BSc','Bachelor of Science','Bachelor of Science BS'],['BA','Bachelor of Arts','Bachelor of Arts BA'],['MS','MSc','Master of Science','Master of Science MS']],
  year:[],school:[],major:[], authorized:[['yes','y'],['no','n']], sponsorship:[['yes','y'],['no','n']], relocation:[['yes','y'],['no','n']]
 }
-export function variants(value,name){
+function groupFor(name,key,country){
+ const matches=groups[name].filter(group=>group.some(label=>normalize(label)===key))
+ if(name==='state'&&country){
+   const code=groups.country.find(g=>g.some(v=>normalize(v)===normalize(country)))?.find(v=>v.length===2)
+   if(code)return matches.find(g=>g.some(s=>s.startsWith(code+'-')))
+ }
+ return matches.length===1?matches[0]:undefined
+}
+export function variants(value,name,country){
  if(!value||!Object.hasOwn(groups,name))return []
  const key=normalize(value)
- const alternatives=groups[name].find(group=>group.some(label=>normalize(label)===key))||[]
+ const alternatives=groupFor(name,key,country)||[]
  return alternatives.filter(v=>v!==value)
 }
 export function lookupOptions(value,name,p){
- const alternatives=variants(value,name)
+ const alternatives=variants(value,name,p.country)
  if(['currentLocation','city'].includes(name)&&p.city&&p.state&&(value===p.city||value===p.city+', '+p.state)){
    const country=p.country?[p.country,...variants(p.country,'country')]:[]
-   for(const state of [p.state,...variants(p.state,'state')]){
+   for(const state of [p.state,...variants(p.state,'state',p.country)]){
      const loc=p.city+', '+state
      alternatives.push(loc,...country.map(c=>loc+', '+c))
    }
  }
  return [...new Set(alternatives)]
 }
-export function choice(value,choices,name){
+export function choice(value,choices,name,country){
  if(!choices?.length||!value)return value||''
  const unique=list=>list.length===1?list[0]:''
  const exact=choices.filter(c=>c.trim().toLowerCase()===value.trim().toLowerCase())
@@ -35,7 +58,7 @@ export function choice(value,choices,name){
  if(!Object.hasOwn(groups,name))return ''
  const v=normalize(value)
  if(!v)return ''
- const aliases=groups[name].find(g=>g.some(s=>normalize(s)===v))||[v]
+ const aliases=groupFor(name,v,country)||[v]
  const keys=new Set(aliases.map(normalize))
  const equivalent=choices.filter(c=>keys.has(normalize(c)))
  if(equivalent.length)return unique(equivalent)

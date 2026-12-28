@@ -10,10 +10,17 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 import {gzipSync} from 'node:zlib'
 import {normalize} from '../jobs.mjs'
-import {fixtures,moreFixtures,profile,html} from './fixtures.mjs'
+const unfamiliar=process.argv.includes('--unfamiliar')
+const regress=unfamiliar||process.argv.includes('--regression')
+const {fixtures,moreFixtures,profile,html,verify}=await import(unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'glide-batch-'))
-const ext=path.join(temp,'ext'),base='http://127.0.0.1:4317/',cache=path.join(temp,'cache.gz')
+const localPort=String(23000+Math.floor(Math.random()*16000))
+const ext=path.join(temp,'ext'),base='http://127.0.0.1:'+localPort+'/',cache=path.join(temp,'cache.gz')
 fs.cpSync('extension',ext,{recursive:true})
+for(const name of ['engine','background','bridge']){
+ const file=ext+'/'+name+'.js'
+ fs.writeFileSync(file,fs.readFileSync(file,'utf8').replaceAll('127.0.0.1:4317','127.0.0.1:'+localPort))
+}
 const manifest=JSON.parse(fs.readFileSync(ext+'/manifest.json'))
 manifest.host_permissions=['http://127.0.0.1/*','https://jobs.test/*','https://other.test/*']
 delete manifest.optional_host_permissions
@@ -38,13 +45,13 @@ for(const [i] of moreFixtures.entries()){
  listings.push(normalize({title:'Additional Internship '+id,location:i===4?'Toronto, Canada':i===5?'Remote':'Boston, MA, United States',descriptionPlain:'Synthetic job',jobUrl:'https://jobs.test/job/'+id,publishedAt:new Date().toISOString()},{slug:'synthetic'}))
 }
 fs.writeFileSync(cache,gzipSync(JSON.stringify({listings,time:Date.now()})))
-const server=spawn(process.execPath,['server.mjs'],{env:{...process.env,GLIDE_CACHE:cache,GLIDE_DATA:path.join(temp,'users'),PORT:'4317',GLIDE_OFFLINE:'1'}})
+const server=spawn(process.execPath,['server.mjs'],{env:{...process.env,GLIDE_CACHE:cache,GLIDE_DATA:path.join(temp,'users'),PORT:localPort,GLIDE_OFFLINE:'1'}})
 server.stderr.pipe(process.stderr)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 let ctx,me,rows,api
 const start=Date.now(),outgoing=new Set(),errors=[]
 try{
- await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('Port 4317 unavailable')})])
+ await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('Test port unavailable')})])
  const launchBrowser=async()=>{
    ctx=await chromium.launchPersistentContext(path.join(temp,'browser'),{channel:'chromium',headless:true,args:['--ignore-certificate-errors-spki-list='+fingerprint,'--no-proxy-server','--host-resolver-rules=MAP jobs.test 127.0.0.1:'+port+', MAP other.test 127.0.0.1:'+port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-timer-throttling']})
    ctx.setDefaultTimeout(7000)
@@ -72,6 +79,9 @@ try{
  await api('profile',profile)
  await page.reload()
 
+ if(regress){
+   await verify({ctx,page,worker,api,errors,outgoing,listings})
+ }else{
  await page.click('[data-act=account]')
  await page.click('[data-act=edit]')
  assert.equal(await page.inputValue('[name=school]'),profile.school)
@@ -280,6 +290,7 @@ try{
  for(const p of ctx.pages())assert.ok(!await p.evaluate(()=>window.sent),'Submission on '+p.url())
  console.log('PASS second batch, US citizenship, other or unknown countries held, upload and learning disabled, earlier manual answer reused')
  console.log({applications:fixtures.length,additional:moreFixtures.length,meanMs,firstPassMs:elapsed,wallMsPerJob:Math.round(elapsed/fixtures.length),totalMs:Date.now()-start,externalRequests:outgoing.size,submits:0})
+ }
 }catch(e){
  console.error('Dashboard errors',errors,'Unexpected network',[...outgoing])
  if(rows)for(const i of [7,12,15,16,19]){

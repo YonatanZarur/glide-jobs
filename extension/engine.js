@@ -69,7 +69,7 @@ export function automatic(plan,attach=false){
 export function selectedItems(items){
  return items.filter(i=>i.check.checked&&(i.f.value||i.input?.value.trim()))
 }
-export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
+export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report=()=>{},channel=''){
  const url=tab.url
  const active=()=>{if(!guard())throw Error('Paused')}
  const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
@@ -79,7 +79,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    context??=await call('me',{})
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
    if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
-   const request=await run(tab,inspectForm,url,null,null,{quick,all:context.profile.scope==='all'})
+   const request=await run(tab,inspectForm,url,null,null,{quick,all:!['links','required'].includes(context.profile.scope),channel})
    if(job&&url!==approvedRoute&&!samePosting(url,job.url))throw Error('Open the selected posting to continue.')
    if(!job&&related.length){
      const match=related.find(r=>r.title&&r.company&&!r.company.includes('.myworkdayjobs.com')&&!r.company.endsWith('adp.com'))||related[0]
@@ -92,7 +92,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
  }
  async function prepare(request,extra={}){
    const state=context||await call('me',{})
-   const profile={...state.profile}
+   const profile={scope:'known',...state.profile}
    for(const k of documents)if(profile[k])profile[k]={name:profile[k]}
    const fields=request.fields.map(f=>({
      ...f,required:profile.scope==='all'||f.required||f.type==='file'&&attachments.includes(fieldInfo(f,profile).name),
@@ -106,10 +106,11 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    result.plan=request.fields.map((f,index)=>{
      const remote=result.plan.find(r=>r.index===index)
      const local=resolve({...fields[index],jobLocation:job?.location,index},profile,fresh.answers,result.record.id,result.record.company)
+     if(!f.required&&profile.scope!=='all'&&(!local||local.manual||!remote?.value&&!local.value&&!profile[fieldInfo(f,profile).name]))return null
      if(!local||local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
      const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
-     return {...chosen,part:f.part,alternatives,required:f.required}
+     return {...chosen,kind:fieldInfo(f,profile).name,part:f.part,alternatives,required:f.required}
    }).filter(Boolean)
    result.links=Object.fromEntries(mappingKeys.filter(k=>typeof profile[k]==='string'&&profile[k]).map(k=>[k,profile[k]]))
    return result
@@ -130,7 +131,10 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      f.strategy=method==='open-first'?'open-first':'type-first'
    }
    active()
-   const {done,used={}}=await run(tab,inspectForm,url,fields,files)
+   report(fields.some(f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type))?'WAITING_FOR_OPTIONS':'FILLING_FIELDS',fields)
+   const {done,used={}}=await run(tab,inspectForm,url,fields,files,{channel})
+   active()
+   report('VERIFYING_FIELDS',fields.filter(f=>done.includes(f.index)))
    if(store)for(const [index,key] of strategies)if(!done.includes(index))await store.remove(key)
    if(!done.length)return []
    await new Promise(r=>setTimeout(r,260))
@@ -154,14 +158,22 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
    const identity=f=>[f.context,f.label,f.ordinal,f.part].filter(Boolean).join(' · ')
    const filled=[],attempted=new Map(),failures=new Map()
    let request,result
-   for(let pass=0;pass<6;pass++){
+   const priority=['country','state','city','address','address2','zip','school','degree','major','minor']
+   const rank=f=>priority.includes(f.kind)?priority.indexOf(f.kind):priority.length
+   const menu=f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type)
+   for(let pass=0;pass<=48;pass++){
+     active()
+     report('ANALYZING_PAGE',[])
      const quick=pass===0&&automaticFill
      request=await scan(quick)
      if(!request.fields.length&&!job&&!result&&!refresh)break
      result=await prepare(request)
-     const ready=automatic(result.plan,attach).filter(f=>(attempted.get(identity(f))||0)<(f.document?1:2))
-     const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||context.profile.scope==='all')&&!f.choices.length&&!f.manual)
-     if(!automaticFill||pass===5||!ready.length&&!needsMenus)break
+     const candidates=automatic(result.plan,attach).filter(f=>(attempted.get(identity(f))||0)<(f.document?1:2)).sort((a,b)=>rank(a)-rank(b))
+     // Rebuild the plan after each menu. Changes can invalidate every later control.
+     const boundary=candidates.findIndex(menu)
+     const ready=boundary<0?candidates:candidates.slice(0,boundary||1)
+     const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||!['required','links'].includes(context.profile.scope))&&!f.choices.length&&!f.manual)
+     if(!automaticFill||pass===48||!ready.length&&!needsMenus)break
      if(!ready.length)continue
      if(ready.some(f=>f.document))result=await prepare(request,{fill:true,documents:ready.map(f=>f.document).filter(Boolean)})
      const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
@@ -171,8 +183,12 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
        if(done.includes(f.index)){if(!filled.some(old=>identity(old)===identity(f)))filled.push(f);failures.delete(identity(f))}
        else failures.set(identity(f),f)
      }
+     report('VERIFIED',ready.filter(f=>done.includes(f.index)))
+     report('FAILED',ready.filter(f=>!done.includes(f.index)))
      if(!done.length)await new Promise(r=>setTimeout(r,180))
    }
+   active()
+   report('VERIFYING_FIELDS',[])
    for(const f of result?.plan||[])if(failures.has(identity(f))&&!f.document)f.failed=true
    if(failures.size)request.issues=[...(request.issues||[]),'Check on site — '+[...failures.keys()].join(', ')]
    return {request,result,filled}
@@ -191,10 +207,18 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute=''){
      return actual.value===answerOf(i)?[actual]:[]
    })
    for(const f of approved)f.explicit=true
-   const done=await fill(approved,result)
-   const retry=approved.filter(f=>!done.includes(f.index)&&!f.document)
-   if(retry.length)done.push(...await fill(retry,result))
+   const done=[]
+   for(const field of approved){
+     let verified=await fill([field],result)
+     if(!verified.length&&!field.document)verified=await fill([field],result)
+     done.push(...verified)
+   }
    return approved.filter(f=>done.includes(f.index))
  }
- return {process,answer}
+ // Popup, follow-up worker and overlapping queues share the extension origin.
+ // A tab lock covers the whole scan, interaction and registration check.
+ const exclusive=fn=>(...args)=>globalThis.navigator?.locks
+   ?navigator.locks.request('glide-form-'+tab.id,()=>{active();return fn(...args)})
+   :fn(...args)
+ return {process:exclusive(process),answer:exclusive(answer)}
 }

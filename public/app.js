@@ -148,8 +148,8 @@ function updateSelection(){
    b.textContent=on?'✓ Selected':'Select'
  }
 }
-function launchBatch(auto=false,resume=false){
- const ids=resume?user.lastBatch.filter(id=>record(id)?.kind!=='applied'):[...selectedJobs.keys()]
+function launchBatch(auto=false,resume=false,single=''){
+ const ids=single?[single]:resume?user.lastBatch.filter(id=>record(id)?.kind!=='applied'):[...selectedJobs.keys()]
  if(!ids.length||ids.length>25&&!confirm('Open '+ids.length+' employer tabs?'))return
  const timer=setTimeout(()=>toast('Reload Glide Autofill in Chrome Extensions and refresh this page to connect.'),1500)
  const owner=user.email
@@ -334,7 +334,7 @@ function editProfile(next){
  ${Object.keys(repeats).map(kind=>`<details><summary>${kindLabel[kind]}</summary><div class="stack" id="rows-${kind}">${(p[kind]||[]).map(row=>repeatRow(kind,row)).join('')}</div>${button('Add entry','addRow','outline',kind)}</details>`).join('')}
  <details><summary>Custom question</summary>${field('Question','customLabel')}${area('Reusable answer','customValue')}<small>Edit custom questions in the answer library.</small></details>
  <h3 class="section">Autofill settings</h3>
- ${select('Which questions should Glide fill?','scope',[['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
+ ${select('Which questions should Glide fill?','scope',[['known','Known fields, including optional questions'],['required','Required questions only'],['links','Required plus professional links'],['all','All supported questions, including optional fields']],p.scope)}
  <div class="tip">Click Glide on a trusted application to fill saved answers immediately. Unanswered questions stay blank. Both batch modes stop for review. Check every answer before sending.</div>`,
  'Save profile',async (b,form)=>{
    if(!b.type){form.elements.type.focus();throw Error('Choose a job type.')}
@@ -431,7 +431,7 @@ function recordCard(r){
  const applied=r.kind==='applied'
  return `<div class="between record"><div><div class="tag ${applied?'green':'blue'}">${esc(labels[r.kind])}</div><h3>${esc(r.title)}</h3>
  <div class="small">${esc(r.company)}${applied&&r.updated?' · Marked applied '+new Date(r.updated).toLocaleDateString():''}${!applied&&r.deadline?' · Due '+esc(r.deadline):''}${!applied&&r.missing?.length?' · '+r.missing.length+' need input':''}</div>${r.kind==='saved'?'':'<small>'+usageLine(r.usage)+'</small>'}</div>
- <div class="row">${applied?`<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Posting ${icon('go',15)}</a>`:button('Review','review','outline',r.id)+button('Mark applied','applied','subtle',r.id)}${ib('trash','remove','Remove job',r.id)}</div></div>`
+ <div class="row">${button(applied?'Correct status':'Continue application','continueJob','outline',r.id)}${applied?`<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Posting ${icon('go',15)}</a>`:button('Review','review','outline',r.id)+button('Mark applied','applied','subtle',r.id)}${ib('trash','remove','Remove job',r.id)}</div></div>`
 }
 function myJobs(){
  const rows=(user.records||[]).filter(r=>!tab||tab===r.kind)
@@ -476,6 +476,7 @@ async function action(k,v){
  case 'apply':return navigate(k)
  case 'history':return requireUser(async()=>{user=await api('me');tab='applied';navigate('jobs')})
  case 'jobs':return requireUser(async()=>{user=await api('me');tab='';navigate('jobs')})
+ case 'continueJob':return requireUser(()=>launchBatch(false,true,v))
  case 'reopen':return requireUser(()=>launchBatch(false,true))
  case 'tab':tab=v;header();return myJobs()
  case 'close':return modal.close()

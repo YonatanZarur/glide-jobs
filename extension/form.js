@@ -2,6 +2,8 @@
 // Passed as a self-contained function to Chrome's isolated world.
 function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  if(location.href!==expectedURL||location.protocol!=='https:')return {error:'Page changed. Reopen Glide.'}
+ const cancelled=()=>location.href!==expectedURL||mode.channel&&globalThis.__glideOwner!==mode.channel
+ if(cancelled())return {error:'Page changed or paused'}
  const entries=[]
  const issues=[]
  const blocks=new Map()
@@ -11,7 +13,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    for(const el of document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]')){
      if(!gate?.skip(el)&&el.checkVisibility({visibilityProperty:true})&&el.innerText.trim()&&!/^(success|saved|uploaded)/i.test(el.innerText.trim()))issues.push('Check validation on the site.')
    }
-   if([...document.querySelectorAll('form [aria-busy=true],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
+   if([...document.querySelectorAll('form [aria-busy=true],form select:disabled[required],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
  }
  const adp=location.hostname==='recruiting.adp.com'
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
@@ -214,6 +216,14 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    .filter(n=>n.getAttribute('aria-disabled')!=='true'&&!n.disabled&&tidy(txt(n))&&!placeholder(txt(n)))
  const choicesFor=e=>choicesIn(menu(e))
  const delay=ms=>new Promise(r=>setTimeout(r,ms))
+ // Wake on menu mutations, with a timer for DOM properties and missed events.
+ const wake=(root,ms=180)=>new Promise(resolve=>{
+   if(!root?.nodeType||typeof MutationObserver==='undefined')return setTimeout(resolve,ms)
+   const finish=()=>{clearTimeout(timer);observer.disconnect();resolve()}
+   const timer=setTimeout(finish,ms),observer=new MutationObserver(finish)
+   observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['aria-expanded','aria-busy','hidden','aria-disabled']})
+ })
+ const loading=n=>n?.closest?.('[aria-busy=true]')||n?.querySelector?.('[aria-busy=true],[role=progressbar],.is-loading')
  const unsafe=e=>e.closest('a,button:not([type=button]),input[type=submit],input[type=image],input[type=reset],[contenteditable=true]')
  const canOpen=e=>!unsafe(e)&&
    (territory(e)||e.matches('[aria-haspopup=listbox],[role=combobox],button[data-automation-id=selectWidget],.k-dropdown,.k-picker')||
@@ -228,12 +238,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const close=()=>{
      if(!opened&&e.isConnected&&(e.getAttribute('aria-expanded')==='true'||lists().some(n=>!before.has(n))))toggle()
    }
-   for(let i=0;i<24;i++){
+   for(let i=0,end=Date.now()+7000;Date.now()<end&&!cancelled()&&e.isConnected;i++){
      if(i===7&&adp&&!unsafe(trigger)&&!opened&&e.getAttribute('aria-expanded')!=='true'&&!lists().some(n=>!before.has(n))){
        trigger.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}))
        trigger.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}))
      }
-     await delay(60)
+     await wake(e.ownerDocument,100)
+     if(loading(menu(e)))continue
      let options=choicesFor(e).filter(visible)
      if(!options.length){
        const added=lists().filter(n=>!before.has(n)&&n!==e)
@@ -250,6 +261,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const matchesLookup=(s,f)=>[f.value,...(f.alternatives||[])].some(v=>norm(s)===norm(v))
  // Keep the attempt budget in the isolated document across popup, queue and observer rescans.
  const cache=globalThis.__glideSelections??={attempts:new Map(),committed:new WeakMap()}
+ cache.ids??=new Map()
+ const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id,e.getAttribute('aria-controls')])
  const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.ordinal,f.label,f.type,f.value])
  const prompt=e=>e.closest('[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]')
  const selected=e=>{
@@ -266,9 +279,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const committed=(e,f)=>{
    const chip=selected(e),hidden=model(e)
    if(e.getAttribute('aria-expanded')==='true'||e.getAttribute('aria-invalid')==='true')return false
-   if(hidden&&(!hidden.value||cache.committed.get(e)!==hidden.value))return false
+   const prior=cache.ids.get(identityKey(e,f.label))
+   if(hidden&&(!hidden.value||prior&&prior!==hidden.value||!prior&&!chip&&cache.committed.get(e)!==hidden.value))return false
    if(chip)return matchesLookup(txt(chip),f)
-   if(hidden&&hidden.value)return matchesLookup(e.value,f)||!e.value&&cache.committed.get(e)===hidden.value
+   if(hidden&&hidden.value)return matchesLookup(e.value,f)||!e.value&&(prior===hidden.value||cache.committed.get(e)===hidden.value)
    return matchesLookup(e.value,f)&&cache.committed.get(e)===e.value
  }
  const fire=(node,event)=>node.dispatchEvent(new MouseEvent(event,{bubbles:true,cancelable:true,button:0,buttons:event==='mousedown'?1:0}))
@@ -282,7 +296,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const used={}
    for(const {e,f} of dropdowns){
      try{
-     if(location.href!==expectedURL||!e.isConnected||!visible(e)||getLabel(e)!==f.label||e.type==='submit')continue
+     if(cancelled()||!e.isConnected||!visible(e)||getLabel(e)!==f.label||e.type==='submit')continue
      const text=valueText(e)
      if(text&&!placeholder(text))continue
      const id=attemptKey(f)
@@ -308,18 +322,44 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        }
        type(phrase)
        try{
-         for(let i=0;i<22;i++){
-           await delay(90)
+         const start=Date.now()
+         let scrolls=0
+         while(Date.now()-start<7200&&!cancelled()){
+           await wake(doc)
+           if(cancelled())break
            if(!e.isConnected||location.href!==expectedURL||e.value!==phrase||getLabel(e)!==f.label)break
            let options=choicesFor(e).filter(visible)
-           if(!options.length)options=[...doc.querySelectorAll(selector)].filter(n=>visible(n)&&!before.has(n))
+           const list=menu(e)
+           if(loading(list)||loading(prompt(e)))continue
+           if(!list&&!e.hasAttribute?.('aria-controls')&&!e.hasAttribute?.('aria-owns')){
+             const fresh=[...doc.querySelectorAll(selector)].filter(n=>visible(n)&&!before.has(n))
+             const owners=new Set(fresh.map(n=>n.closest('[role=listbox]')||n.parentElement))
+             if(owners.size===1)options=fresh
+           }
            const exact=options.filter(o=>tidy(txt(o)).toLowerCase()===tidy(f.value).toLowerCase())
-           if(!exact.length&&i>=2)exact.push(...options.filter(o=>matchesLookup(txt(o),f)))
+           if(!exact.length&&Date.now()-start>=300)exact.push(...options.filter(o=>matchesLookup(txt(o),f)))
+           if(!exact.length&&list&&options.length&&scrolls<32&&list.scrollHeight>list.scrollTop+list.clientHeight+1){
+             list.scrollTop+=Math.max(1,list.clientHeight-8)
+             scrolls++
+             continue
+           }
            if(exact.length>1)break
            if(exact.length!==1||unsafe(exact[0])||exact[0].getAttribute('aria-disabled')==='true')continue
            const optionID=exact[0].getAttribute('data-value')||exact[0].getAttribute('data-id')
-           choose(exact[0])
-           for(let j=0;j<12;j++){
+           if(optionID&&model(e))cache.ids.set(identityKey(e,f.label),optionID)
+           const option=exact[0]
+           const key=key=>e.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+           if(attempts&&option.id&&list&&e.getAttribute('aria-expanded')==='true'){
+             for(let k=0;k<Math.min(options.length,60)&&e.getAttribute('aria-activedescendant')!==option.id&&!cancelled();k++){
+               key('ArrowDown')
+               await delay(30)
+             }
+             const active=doc.getElementById(e.getAttribute('aria-activedescendant'))
+             if(!cancelled()&&active?.id===option.id&&list.contains(active)&&visible(active)&&!unsafe(active)&&
+                active.getAttribute('aria-disabled')!=='true'&&matchesLookup(txt(active),f)&&
+                (!optionID||(active.getAttribute('data-value')||active.getAttribute('data-id'))===optionID))key('Enter')
+           }else choose(option)
+           for(let j=0;j<45&&!cancelled();j++){
              await delay(65)
              if(!e.isConnected)break
              const hidden=model(e),chip=selected(e)
@@ -330,16 +370,19 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
              cache.committed.set(e,hidden?.value||e.value)
              break
            }
-           if(e.isConnected){
+           if(e.isConnected&&!cancelled()){
              e.dispatchEvent(new Event('change',{bubbles:true}))
              e.blur?.()
              await delay(140)
            }
-           if(!e.isConnected||committed(e,f))done.push(f.index)
+           if(!cancelled()&&(!e.isConnected||committed(e,f))){
+             done.push(f.index)
+             cache.attempts.delete(id)
+           }
            break
          }
        }finally{
-         if(e.isConnected&&!done.includes(f.index)&&!selected(e)&&!model(e)?.value&&e.value===phrase){
+         if(!cancelled()&&e.isConnected&&!done.includes(f.index)&&!selected(e)&&!model(e)?.value&&e.value===phrase){
            type('')
            e.blur?.()
          }
@@ -349,12 +392,12 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(!canOpen(e)||!f.choices.includes(f.value))continue
      const {options,close}=await openChoices(e)
      const exact=options.filter(o=>visible(o)&&tidy(txt(o))===f.value)
-     if(exact.length===1&&location.href===expectedURL&&e.isConnected&&getLabel(e)===f.label&&
+     if(exact.length===1&&!cancelled()&&e.isConnected&&getLabel(e)===f.label&&
         !unsafe(exact[0])){
        choose(exact[0])
        await delay(160)
        e.blur?.()
-       if(valueText(e).toLowerCase()===tidy(f.value).toLowerCase())done.push(f.index)
+       if(valueText(e).toLowerCase()===tidy(f.value).toLowerCase()){done.push(f.index);cache.attempts.delete(id)}
      }else close()
      }catch{continue}
    }
@@ -438,7 +481,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(!mode.verify){
        const hidden=model(e)
        if(selected(e)||e.value||hidden?.value){
-         if(hidden&&!hidden.value||e.getAttribute('aria-expanded')==='true'||!hidden&&!selected(e)&&cache.committed.get(e)!==e.value)issues.push('Choose a suggestion for '+label)
+         const prior=cache.ids.get(identityKey(e,label))
+         if(hidden&&(!hidden.value||prior&&hidden.value!==prior)||e.getAttribute('aria-expanded')==='true'||!hidden&&!selected(e)&&cache.committed.get(e)!==e.value)issues.push('Choose a suggestion for '+label)
          continue
        }
      }
@@ -532,6 +576,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  }
  const done=[]
  if(mode.verify){
+   const changed=[]
    for(const f of instructions){
      const found=entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part&&x.type===f.type&&(x.context||'')===(f.context||''))
      if(found.length!==1)continue
@@ -546,8 +591,9 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(f.type==='dropdown')ok=valueText(e).toLowerCase()===f.value.toLowerCase()
      if(f.type==='lookup')ok=committed(e,f)
      if(ok)done.push(f.index)
+     else changed.push(f.index)
    }
-   return {done}
+   return mode.audit?{done,changed}:{done}
  }
  for(const f of instructions){
    try{

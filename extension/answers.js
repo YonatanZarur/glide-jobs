@@ -86,6 +86,12 @@ mappings.availability.push('when can you start','when would you be able to start
 mappings.sponsorship.push('will you now or in the future require employer sponsorship for employment authorization in the united states')
 mappings.referred.push('were you referred by a current employee')
 mappings.source.push('how did you hear about this opportunity')
+mappings.address.push('address','current address')
+mappings.school.push('institution','where are you pursuing your undergraduate education')
+mappings.degree.push('degree pursuing or received','degree received or pursuing')
+mappings.enrolled.push('currently attending','currently enrolled')
+mappings.skills.push('relevant skills')
+mappings.certifications.push('certifications')
 const aliases=new Map(Object.entries(mappings).flatMap(([name,labels])=>labels.map(label=>[clean(label),name])))
 function alias(label){
  const key=clean(label).replace(/ is required$/,'').replace(/^please (?:enter|provide|select|indicate|list) (?:your )?/,'').replace(/^(what is|what.s) your /,'')
@@ -116,9 +122,11 @@ export function fieldInfo(f,p){
  let name=blocked?undefined:detail.group?detail.key:alias(label)||semantic.name||sponsorshipField(label,f.jobLocation)||detail.key||near(label,aliases)
  if(detail.key==='conditionalGraduation'||detail.key==='conditionalDegree')name=detail.key
  if(name==='undergraduateTranscript')name=p.transcriptLevel==='Undergraduate'?'transcript':undefined
+ if(name==='degreeCompleted'&&f.type!=='checkbox'&&!f.choices?.some(v=>/^yes$/i.test(v))&&label==='degree completed')name=undefined
  if(name==='country'&&/phone/i.test(f.context||''))name='phoneCountry'
- const manual=detail.manual||blocked||f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||(f.type==='checkbox'&&!['enrolled','fullStudent','age18','relocation','travel','returning','remote'].includes(name))||f.type==='manual'||f.type==='multi_value_multi_select'&&name!=='gpa'
- const include=p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio','website'].includes(name)
+ const otherAddress=['city','country','state','zip','address','address2'].includes(name)&&!detail.group&&/permanent|preferred|job location|work location|university|school|college|education|employer|employment/i.test(f.context||'')
+ const manual=otherAddress||detail.manual||blocked||f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||(f.type==='checkbox'&&!['degreeCompleted','enrolled','fullStudent','age18','relocation','travel','returning','remote'].includes(name))||f.type==='manual'||f.type==='multi_value_multi_select'&&name!=='gpa'
+ const include=p.scope==='known'||p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio','website'].includes(name)
  return {name,manual,include,label,reverse:semantic.reverse,group:detail.group,confidence:name?(detail.key===name?detail.confidence:1):0}
 }
 export function resolve(f,p,answers,id,company=''){
@@ -142,6 +150,7 @@ export function resolve(f,p,answers,id,company=''){
  let profile=document?p[document]?.name:name==='full'?(p.first&&p.last?p.first+' '+p.last:''):name&&!documents.includes(name)?p[name]:''
  if(group==='employment')profile=p.employment?.[f.ordinal||0]?.[name]||''
  if(group==='education'&&f.ordinal)profile=p.education?.[f.ordinal-1]?.[name]||''
+ if(name==='degreeCompleted'&&!/^(yes|no)$/i.test(profile))profile=''
  if(name==='enrolledOrRecent')profile=p.enrolled==='Yes'&&f.choices?.filter(c=>/^yes [—–-] i am currently enrolled in a degree program(?:me)?$/i.test(c)).length===1?f.choices.find(c=>/^yes [—–-] i am currently enrolled/i.test(c)):''
  if(name==='conditionalDegree')profile=p.enrolled==='Yes'?p.degree:''
  if(name==='conditionalGraduation')profile=p.enrolled==='Yes'?p.gradDate:''
@@ -188,7 +197,7 @@ export function resolve(f,p,answers,id,company=''){
      return options.every(Boolean)?[...new Set(options)].join('\n'):''
    }
    const formatted=dateValue(value,f,name)
-   return choice(formatted,f.choices,name)||equivalent(name==='gradDate'?'graduation':name,value,f.choices,p,label)
+   return choice(formatted,f.choices,name,p.country)||equivalent(name==='gradDate'?'graduation':name,value,f.choices,p,label)
  }
  if(!profile&&name==='gradDate'&&stored&&!/^\d{4}-\d\d-\d\d$/.test(stored)&&!exact.length)return {...f,value:'',source:'Needs your answer'}
  let value=select(profile),source=mapped?'Learned mapping':derived||'Profile'

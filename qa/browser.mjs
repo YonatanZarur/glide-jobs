@@ -188,7 +188,7 @@ try{
  assert.deepEqual(await tab('conditional').evaluate(()=>[sessionStorage.city,sessionStorage.state,sessionStorage.zip]),['Cambridge','Massachusetts','02139'])
  console.log('PASS conditional, steps and saved unknown')
  await wait(async()=>/Ready for Review/.test(await state('popup')),'popup')
- await pause(1000)
+ await wait(async()=>/Ready for Review/.test(await state('workday')),'Workday selections did not survive rerender')
  for(const p of platforms.filter(p=>p!=='broken'))if(!/Ready for Review/.test(await state(p)))console.log('pending',p,await card(p).innerText())
  for(const p of platforms.filter(p=>p!=='broken'))assert.match(await state(p),/Ready for Review/,p)
  assert.equal(received.length,0)

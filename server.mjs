@@ -121,6 +121,13 @@ function handle(state,action,b){
       state.records=state.records.filter(r=>r.id!==b.id)
       state.answers=state.answers.filter(a=>a.scope!==b.id)
       break
+    case 'reopen':{
+      const record=state.records.find(r=>r.id===b.id)
+      if(!record||b.confirmed!==true||b.expectedUser!==state.email)fail('Confirm reopening this application.',409)
+      record.kind='draft'
+      record.updated=Date.now()
+      break
+    }
     case 'job':{
       if(!['saved','draft','applied'].includes(b.kind))fail('Invalid status')
       remember(state,b,b.kind)
@@ -132,13 +139,13 @@ function handle(state,action,b){
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
       const fields=b.fields.map((f,index)=>({index,jobLocation:jobs.get(r.id)?.location||'',label:str(f.label,1000),prediction:b.predictions?.[index],ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
-      const select=()=>fields.map(f=>resolve(f,state.profile,state.answers,r.id,r.company)).filter(Boolean)
+      const select=()=>fields.map(f=>resolve(f,{scope:"known",...state.profile},state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers?.length){
         const allowed=select().filter(f=>!f.manual&&!f.document&&(!f.value||b.answers.some(a=>a.label===f.label&&a.correct)))
         saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)||f.type==='select-multiple'&&a.value.split('\n').every(s=>f.choices.includes(s))))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
       }
       const plan=select()
-      r.missing=plan.filter(f=>!f.value).map(f=>f.label||'Unlabeled field')
+      r.missing=plan.filter(f=>!f.value&&(f.required||state.profile.scope==='all')).map(f=>f.label||'Unlabeled field')
       const files={}
       if(b.fill)for(const f of plan)if(f.document&&f.value&&b.documents?.includes(f.document))files[f.document]=state.profile[f.document]
       return {files,account:state.email,plan,record:r,resume:b.fill&&!b.documents&&plan.some(f=>f.resume&&f.value)?state.profile.resume:undefined}
@@ -198,7 +205,7 @@ async function api(req,res,action){
     b.predictions=[]
     for(const input of b.fields){
       const f={...input,label:str(input.label,1000),prediction:undefined}
-      const predict=!confirmed.has(clean(f.label))&&(f.required||state.profile.scope==='all')&&!['file','input_file'].includes(f.type)
+      const predict=!confirmed.has(clean(f.label))&&(f.required||!state.profile.scope||['all','known'].includes(state.profile.scope))&&!['file','input_file'].includes(f.type)
       b.predictions.push(predict?await interpret(f):null)
     }
     if(vault.session(token)!==session)fail('Sign in again.',401)

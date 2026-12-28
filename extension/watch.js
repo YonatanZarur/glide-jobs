@@ -34,16 +34,19 @@ export function observeApplication(channel,learnBasics=false){
  }
  globalThis.__glideGate=gate
  if(!channel)return {installed:true}
+ globalThis.__glideOwner=channel
  function inspect(){
    const {roots,controls,login,challenge}=gate()
    const resume=/required\s*resume[\s\ue000-\uf8ff]*none submitted/i.test(document.body.innerText)
    const apply=[...document.querySelectorAll('button,a,[role=button],input[type=button]')].some(e=>visible(e)&&isApply(label(e)))
-   const review=[...document.querySelectorAll('h1,h2,[aria-current=step]')].some(e=>visible(e)&&/^review(?: your)? application$/i.test(label(e)))
-   const step=document.querySelector('[aria-current=step],h2,h1')?.innerText?.slice(0,150)
+   const review=[...document.querySelectorAll('h1,h2,[aria-current=step]')].some(e=>visible(e)&&/^(?:review(?: (?:your )?application)?|final review)$/i.test(label(e)))
+   const step=(document.querySelector('[aria-current=step]')||document.querySelector('h2')||document.querySelector('h1'))?.innerText?.slice(0,150)
+   const actions=roots.flatMap(r=>[...r.querySelectorAll('button,input[type=submit],progress,[role=progressbar]')].filter(visible).map(e=>[label(e),e.disabled,e.getAttribute('aria-valuenow')]))
+   const pending=roots.some(r=>[...r.querySelectorAll('[aria-busy=true],progress:not([value])')].some(visible))
    const ready=!login&&(resume||controls.length>0&&(!apply||controls.length>1||controls[0].closest('form[action*="apply"]')))
    const invalid=[...document.querySelectorAll('[role=alert],.field-error,.validation-error,.invalid-feedback')].some(e=>visible(e)&&e.innerText.trim())
-   const signature=[invalid,location.href,step,review,login,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.required,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.placeholder,n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
-   return {roots,controls,review,step,ready:!!ready,login,challenge,signature:JSON.stringify(signature)}
+   const signature=[review&&document.querySelector('dl')?.innerText,pending,actions,invalid,location.href,step,review,login,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.required,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.placeholder,n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
+   return {roots,controls,review,step,pending,invalid,ready:!!ready,login,challenge,signature:JSON.stringify(signature)}
  }
  const label=e=>(e.innerText||e.value||e.getAttribute('aria-label')||'').trim()
  const isApply=s=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test(s)
@@ -62,9 +65,10 @@ export function observeApplication(channel,learnBasics=false){
  const observer=new MutationObserver(rescan)
  const roots=old.roots
  for(const root of roots){
-   observer.observe(root,{childList:true,subtree:true,attributes:true,characterData:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','aria-label','style','class']})
+   observer.observe(root,{childList:true,subtree:true,attributes:true,characterData:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','aria-label','style','class','aria-current','aria-busy','aria-valuenow']})
    root.addEventListener('click',click,true)
    root.addEventListener('change',edited,true)
+   root.addEventListener('input',edited,true)
    root.addEventListener('load',rescan,true)
  }
  function click(e){
@@ -86,7 +90,7 @@ export function observeApplication(channel,learnBasics=false){
    const n=e.target
    if(!e.isTrusted||!n.matches?.('input,select,textarea,[role=combobox]'))return
    // Only a trusted, committed change to a previously scanned basic field can be saved.
-   const field=learnBasics&&globalThis.__glideBasics?.get(n)
+   const field=e.type==='change'&&learnBasics&&globalThis.__glideBasics?.get(n)
    if(field&&n.validity.valid&&n.value&&visible(n)&&!n.matches(auth)){
      const value=n.type==='select-one'?n.selectedOptions[0]?.text:n.value
      if(value?.trim())emit('basic',null,{...field,value:value.trim().slice(0,300)})
@@ -99,10 +103,15 @@ export function observeApplication(channel,learnBasics=false){
    clearTimeout(edits);clearTimeout(follow);observer.disconnect();clearTimeout(timer);clearTimeout(expiry)
    for(const root of roots){
      root.removeEventListener('change',edited,true)
+     root.removeEventListener('input',edited,true)
      root.removeEventListener('click',click,true)
      root.removeEventListener('load',rescan,true)
    }
  }
  globalThis.__glideWatch=stop
- return {review:old.review,step:old.step,ready:old.ready,login:old.login,challenge:old.challenge}
+ const summary=old.review?[...document.querySelectorAll('dl dt')].filter(visible).flatMap(dt=>{
+   const dd=dt.nextElementSibling
+   return dd?.tagName==='DD'&&visible(dd)?[[label(dt),label(dd)]]:[]
+ }):[]
+ return {summary,pending:old.pending,invalid:old.invalid||old.controls.some(e=>e.getAttribute('aria-invalid')==='true'),review:old.review,step:old.step,ready:old.ready,login:old.login,challenge:old.challenge}
 }
