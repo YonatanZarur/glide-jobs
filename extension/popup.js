@@ -48,7 +48,8 @@ async function start(){
    check.checked=!f.manual&&!(f.resume&&!f.value)
    check.disabled=!check.checked
    add(title,'strong',f.label||'Unlabeled field')
-   if(f.type==='dropdown'||f.type==='select-one')add(row,'small',f.choices.length?' · '+f.choices.length+' choices':' · Options unavailable')
+   if(request.fields[f.index]?.followUp)add(row,'p','If you choose No, reopen Glide after filling to review the follow-up question.')
+   if(['radio','dropdown','select-one'].includes(f.type))add(row,'small',f.choices.length?' · '+f.choices.length+' choices':' · Options unavailable')
    if(!check.checked){add(row,'p','Complete this on the site.');continue}
    if(f.value){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    const input=add(row,f.choices.length?'select':'textarea')
@@ -60,7 +61,7 @@ async function start(){
    local.type='checkbox';local.checked=f.localOnly||!f.source
    local.disabled=!!f.localOnly
    add(label,'span','Remember only for this job')
-   if(aiHost&&f.unrecognized&&!['dropdown','select-one'].includes(f.type)&&!/^(address|phone|state|country|zip|city|legal |postal|street|province)/i.test(f.label)){
+   if(aiHost&&f.unrecognized&&!['radio','dropdown','select-one'].includes(f.type)&&!/^(address|phone|state|country|zip|city|legal |postal|street|province)/i.test(f.label)){
      add(row,'p','Optional AI sends this question and reusable question labels to '+aiHost+'. No saved values are sent.')
      const ask=add(row,'button','Suggest match · uses AI')
      ask.type='button'

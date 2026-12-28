@@ -140,9 +140,68 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    }
    return {done}
  }
+ // ADP places the required marker on a section heading. Several unrelated
+ // questions may share an empty name and the same "Decline" caption.
+ const identity=new Map()
+ const radioShown=n=>!n.closest('[hidden],[inert],[aria-hidden=true]')&&
+   (n.checkVisibility({visibilityProperty:true})&&n.getBoundingClientRect().width>0||
+    [...(n.labels||[])].some(visible))
+ const radioText=n=>{
+   const label=tidy(basicLabel(n))
+   if(label)return label
+   const next=n.nextSibling
+   const sibling=tidy(next?.nodeType===3&&next.textContent.trim()?next.textContent:txt(n.nextElementSibling))
+   if(sibling)return sibling
+   const row=n.parentElement
+   return row?.querySelectorAll('input[type=radio]').length===1?tidy(txt(row)):''
+ }
+ const key=s=>tidy(s).toLowerCase()
+ let followUp=false
+ if(adp&&/voluntary self.identif/i.test(page)){
+   const radios=nodes.filter(n=>n.type==='radio'&&radioShown(n))
+   // Some ADP descriptions are siblings outside the label. Only accept a
+   // caption bounded by consecutive controls and its known explanatory text.
+   const optionText=(i,expected)=>{
+     const matches=s=>key(s)===key(expected)||key(s).replace(/\s/g,'').startsWith(key(expected).replace(/\s/g,'')+'nothispanicorlatino.')
+     const caption=radioText(radios[i])
+     if(matches(caption))return caption
+     if(!radios[i+1]||!document.createRange)return ''
+     const range=document.createRange()
+     range.setStartAfter(radios[i])
+     range.setEndBefore(radios[i+1])
+     const between=tidy(range.toString())
+     return matches(between)?between:''
+   }
+   const identify=(question,options,active=true)=>{
+     const matches=[]
+     for(let i=0;i<=radios.length-options.length;i++){
+       if(options.every((o,j)=>optionText(i+j,o)))matches.push(i)
+     }
+     if(matches.length!==1)return
+     const group=radios.slice(matches[0],matches[0]+options.length)
+     const choices=options.map((option,i)=>optionText(matches[0]+i,option).slice(0,option.length))
+     for(const n of group)identity.set(n,{group,choices,label:question,active,verify:()=>optionText(radios.indexOf(n),options[group.indexOf(n)])})
+     return group
+   }
+   if(/are you hispanic or latino\?/i.test(page)){
+     const origin=identify('Are you Hispanic or Latino?',['Yes','No','Decline to identify'])
+     followUp=!!identify('Which category best describes your race?',['White','Black or African American','Asian','Native Hawaiian or Other Pacific Islander','American Indian or Alaska Native','Two or More Races','Decline to identify'],!!origin?.[1].checked)
+   }
+   if(/identification of gender/i.test(page))identify('Voluntary self-identification of gender',['Male','Female','Other','Decline to identify'])
+   if(/protected veteran/i.test(page))identify('Voluntary self-identification as a protected veteran',['I am a protected veteran','I am not a protected veteran','I choose not to self identify'])
+ }
  const seen=new Set()
  for(const e of nodes){
    if(['submit','hidden','reset','image','password','search'].includes(e.type)||e.type==='button'&&!custom(e))continue
+   const section=identity.get(e)
+   if(section){
+     const {group,choices,label,active}=section
+     if(active&&e===group[0]&&!group.some(n=>n.checked)){
+       const manual=group.some(n=>n.disabled||n.readOnly||n.getAttribute('aria-disabled')==='true')
+       entries.push({e,group,label,type:'radio',choices,required:true,manual,followUp:followUp&&label==='Are you Hispanic or Latino?'})
+     }
+     continue
+   }
    if(e!==resumeInput&&!visible(e)&&!(e.type==='file'&&e.labels?.[0]&&visible(e.labels[0])))continue
    let label=getLabel(e),choices=[],group=[e],manual=false
    if(custom(e)){
@@ -153,7 +212,7 @@ function inspectForm(expectedURL, instructions=null, resume=null){
      manual=e.getAttribute('aria-disabled')==='true'||e.getAttribute('aria-multiselectable')==='true'||e.type==='submit'
    }else if(e.type==='radio'){
      if(seen.has(e))continue
-     group=nodes.filter(n=>n.type==='radio'&&n.name===e.name&&n.form===e.form&&visible(n))
+     group=nodes.filter(n=>n.type==='radio'&&!identity.has(n)&&n.name===e.name&&n.form===e.form&&visible(n))
      group.forEach(n=>seen.add(n))
      label=txt(e.closest('fieldset')?.querySelector('legend'))||e.closest('[role=radiogroup]')?.getAttribute('aria-label')||''
      choices=group.map(getLabel)
@@ -204,7 +263,14 @@ function inspectForm(expectedURL, instructions=null, resume=null){
    if(f.type==='radio'){
      if(group.some(n=>n.checked))continue
      e=group[f.choices.indexOf(f.value)]
-     if(!e||!visible(e)||getLabel(e)!==f.value)continue
+     if(!e||!e.isConnected||e.disabled||e.readOnly)continue
+     if(identity.has(e)){
+       if(!radioShown(e)||!group.every(n=>identity.get(n)?.active)||!identity.get(e).verify().startsWith(f.value))continue
+       if(e.name&&nodes.some(n=>n.type==='radio'&&n.name===e.name&&n.form===e.form&&!group.includes(n)&&n.checked))continue
+       e.click()
+       if(e.checked)done.push(f.index)
+       continue
+     }else if(!visible(e)||getLabel(e)!==f.value)continue
      e.checked=true
    }else{
      if((e.value&&!(f.type==='select-one'&&placeholder(e.selectedOptions?.[0]?.text||'')))||getLabel(e).trim()!==f.label)continue

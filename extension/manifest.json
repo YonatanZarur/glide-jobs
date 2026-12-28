@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Review and fill required job application fields using your local Glide profile.",
   "action": {"default_popup": "popup.html"},
   "permissions": ["activeTab","scripting"],
