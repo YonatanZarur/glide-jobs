@@ -3,6 +3,7 @@ import {sharedPanel} from './shared.js'
 import {move} from './state.js'
 import {inspectForm} from './form.js'
 import {base,api,run,session,samePosting,applicationURL,originsFor} from './engine.js'
+import {debugging,logEvent,sectionName,failure,probe} from './debug.js'
 import {navigation} from './navigate.js'
 import {observeApplication} from './watch.js'
 import {review,add} from './view.js'
@@ -249,6 +250,7 @@ async function launch(item,app,email,attach,restore=false){
    if(phase==='Failed')move(state,'ERROR')
    if(phase==='Paused'||phase==='Cancelled')move(state,'PAUSED')
    if(['Waiting for Information','Failed'].includes(phase)&&detail)state.lastError=detail
+   if(root.dataset?.state!==state.automation)debugging().then(on=>on&&logEvent({action:'queue',platform:state.platform?.id,section:sectionName(state.section),result:state.automation,reason:phase==='Failed'?failure(detail):undefined}))
    if(root.dataset)root.dataset.state=state.automation
    root.className=phase==='Ready for Review'?'ready':/Waiting|Failed/.test(phase)?'attention':''
    if(phase!=='Waiting for Information')questions(root)
@@ -513,6 +515,16 @@ async function launch(item,app,email,attach,restore=false){
  recover.className='secondary'
  const options=add(actions,'details')
  add(options,'summary','More')
+ const picker=control(options,'Report Failed Field',async()=>{
+   if(!await debugging())throw Error('Turn on Debug Mode under Diagnostics first.')
+   const tab=await previousTab(state.tab)
+   if(!tab)throw Error('Reopen this job first.')
+   await run(tab,probe,true)
+   await chrome.tabs.update(tab.id,{active:true})
+ })
+ picker.title='Click the failed field within 30 seconds. Escape cancels.'
+ picker.hidden=true
+ options.ontoggle=async()=>{if(options.open)picker.hidden=!await debugging()}
  async function resume(reset=false){
    if(superseded())return
    if(state.automation==='SUBMISSION_PENDING')throw Error('Wait for receipt verification.')

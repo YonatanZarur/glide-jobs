@@ -1,7 +1,8 @@
+import {debugging,fieldLog,logEvent,sectionName,probe,failure} from './debug.js'
 import {memoryKeys,strategy,record} from './memory.js'
 import {platforms} from './platforms/index.js'
 import {observeApplication} from './watch.js'
-import {lookupOptions} from './choices.js'
+import {lookupOptions,variants} from './choices.js'
 import {documents,mappingKeys} from './profile.js'
 import {resolve,fieldInfo} from './answers.js'
 import {inspectForm} from './form.js'
@@ -9,9 +10,18 @@ import {inspectForm} from './form.js'
 export const base='http://127.0.0.1:4317/'
 export async function run(tab,func,...args){
  if(func===observeApplication)args=[args[0],args[1]||false,platforms]
+ const trace=func===observeApplication||func.name==='navigation'
+ const start=Date.now()
+ try{
  const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func,args})
  if(!r?.result||r.result.error)throw Error(r?.result?.error||'Unable to read this page. Reopen Glide.')
+ if(trace&&await debugging())await logEvent({action:func.name,platform:r.result.platform?.id,section:sectionName(r.result.step),ms:Date.now()-start,
+   result:r.result.login?'authentication required':r.result.blocked?'blocked':r.result.final?'review':r.result.ready?'form found':'injected',invalid:r.result.invalid})
  return r.result
+ }catch(error){
+   if(trace||func===inspectForm)await logEvent({action:func.name,ms:Date.now()-start,error:failure(error)})
+   throw error
+ }
 }
 export function api(app,path,body={}){
  return run(app,async (url,path,body)=>{
@@ -83,13 +93,24 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
  const active=()=>{if(!guard())throw Error('Paused')}
  const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
  const methods=new Map()
- let context,attachments=[]
+ let context,attachments=[],trace=false,meta={}
+ const audit=(action,data={})=>trace&&logEvent({...meta,action,...data})
  const scan=async quick=>{
    if(!job&&!context)await run(tab,observeApplication,null)
    context??=await sharedRead(JSON.stringify([app.id,email]),()=>call('me',{}))
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
    if(related.some(r=>r.kind==='applied'))throw Error('Already applied. Autofill is locked for this job.')
-   const request=await run(tab,inspectForm,url,null,null,{quick,all:!['links','required'].includes(context.profile.scope),channel})
+   if(trace&&!meta.run){
+     meta.run=crypto.randomUUID().slice(0,8)
+     await run(tab,probe)
+   }
+   const start=Date.now()
+   const request=await run(tab,inspectForm,url,null,null,{quick,trace,all:!['links','required'].includes(context.profile.scope),channel})
+   if(trace){
+     Object.assign(meta,{platform:request.debug.platform,section:sectionName(request.debug.section)})
+     await audit('scan',{ms:Date.now()-start,count:request.fields.length,issues:request.issues.map(s=>/validation/i.test(s)?'validation':/dialog/i.test(s)?'dialog':'site check'),controls:request.debug.controls})
+     delete request.debug
+   }
    if(job&&url!==approvedRoute&&!samePosting(url,job.url))throw Error('Open the selected posting to continue.')
    if(!job&&related.length){
      const match=related.find(r=>r.title&&r.company&&!r.company.includes('.myworkdayjobs.com')&&!r.company.endsWith('adp.com'))||related[0]
@@ -115,13 +136,22 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    context=fresh
    result.plan=request.fields.map((f,index)=>{
      const remote=result.plan.find(r=>r.index===index)
-     const local=resolve({...fields[index],jobLocation:job?.location,index},profile,fresh.answers,result.record.id,result.record.company)
+     const input={...fields[index],prediction:remote?.prediction}
+     const local=resolve({...input,jobLocation:job?.location,index},profile,fresh.answers,result.record.id,result.record.company)
      if(!f.required&&profile.scope!=='all'&&(!local||local.manual||!remote?.value&&!local.value&&!profile[fieldInfo(f,profile).name]))return null
-     if(!local||local.manual)return local
+     if(!local)return local
+     if(['dropdown','select-one','lookup'].includes(f.type)&&(!remote?.value&&!local.value||local.manual)){
+       const known=resolve({...input,manual:false,choices:[]},profile,fresh.answers,result.record.id,result.record.company)
+       if(known?.value&&!known.manual)return {...(remote||local),operationFailed:true,manual:!f.choices.length||local.manual}
+     }
+     if(local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
-     const alternatives=f.type==='lookup'?lookupOptions(chosen.value,fieldInfo(f,profile).name,profile):[]
-     return {...chosen,component:f.component,kind:fieldInfo(f,profile).name,part:f.part,alternatives,required:f.required}
+     const kind=fieldInfo(input,profile).name
+     const alternatives=f.type==='lookup'?lookupOptions(chosen.value,kind,f.ordinal?profile.education?.[f.ordinal-1]||{}:profile):[]
+     const equivalents=kind==='state'||kind==='degree'?variants(chosen.value||'',kind,profile.country):[]
+     return {...chosen,component:f.component,kind,part:f.part,alternatives,equivalents,required:f.required}
    }).filter(Boolean)
+   if(trace)await audit('match',{fields:result.plan.map(fieldLog)})
    result.links=Object.fromEntries(mappingKeys.filter(k=>typeof profile[k]==='string'&&profile[k]).map(k=>[k,profile[k]]))
    return result
  }
@@ -133,7 +163,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    const store=chrome.storage?.local
    const strategies=new Map()
    for(const f of fields.filter(f=>f.type==='lookup')){
-     const kind=fieldInfo(f,context.profile).name
+     const kind=f.kind||fieldInfo(f,context.profile).name
      if(!kind||!store)continue
      const keys=memoryKeys(host,f.component||'universal',kind)
      const key=keys[0]
@@ -149,13 +179,24 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
        // Preserve the v1.9 strategy indicator for older clients.
        if(success)await store.set({['lookup:'+host+':'+kind]:used[index]}).catch(()=>{})
      }
+     if(trace)await audit('verification',{ms:Date.now()-started,fields:fields.map(f=>({...fieldLog(f),...details?.[f.index],
+       verified:confirmed.includes(f.index),reason:confirmed.includes(f.index)?undefined:done.includes(f.index)?'registration lost after rerender':details?.[f.index]?.reason||'control rejected interaction'}))})
      return confirmed
    }
    active()
    report(fields.some(f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type))?'WAITING_FOR_OPTIONS':'FILLING_FIELDS',fields)
-   const {done,used={}}=await run(tab,inspectForm,url,fields,files,{channel})
+   const started=Date.now()
+   const {done,used={},details,interrupted}=await run(tab,inspectForm,url,fields,files,{channel,trace})
+   if(trace)for(const d of Object.values(details||{}))if(d.available){
+     Object.assign(d,{options:fieldLog({choices:d.available}).options,optionCount:d.available.length})
+     delete d.available
+   }
    active()
    report('VERIFYING_FIELDS',fields.filter(f=>done.includes(f.index)))
+   if(interrupted){
+     await audit('dialog interrupted interaction')
+     return Object.assign(await learn([]),{interrupted:true})
+   }
    if(!done.length)return learn([])
    await new Promise(r=>setTimeout(r,260))
    active()
@@ -169,6 +210,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    return learn(confirmed)
  }
  async function process({attach=false,automaticFill=true,refresh=false}={}){
+   trace=await debugging()
    context=null
    attachments=Array.isArray(attach)?attach:attach?['resume']:[]
    const identity=f=>[f.context,f.label,f.ordinal,f.part].filter(Boolean).join(' · ')
@@ -182,18 +224,20 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      report('ANALYZING_PAGE',[])
      const quick=pass===0&&automaticFill
      request=await scan(quick)
-     if(!request.fields.length&&!job&&!result&&!refresh)break
+     if(request.resolvedDialog){await audit('dialog completed');continue}
+     if(!request.fields.length&&!job&&!result&&!refresh&&!request.issues?.length)break
      result=await prepare(request)
      const candidates=automatic(result.plan,attach).filter(f=>(attempted.get(identity(f))||0)<(f.document?1:2)).sort((a,b)=>rank(a)-rank(b))
      // Rebuild the plan after each menu. Changes can invalidate every later control.
      const boundary=candidates.findIndex(menu)
      const ready=boundary<0?candidates:candidates.slice(0,boundary||1)
      const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||!['required','links'].includes(context.profile.scope))&&!f.choices.length&&!f.manual)
-     if(!automaticFill||pass===48||!ready.length&&!needsMenus)break
+     if(!automaticFill||pass===48||!ready.length&&!needsMenus&&!(quick&&request.issues?.some(s=>s.includes('active dialog'))))break
      if(!ready.length)continue
      if(ready.some(f=>f.document))result=await prepare(request,{fill:true,documents:ready.map(f=>f.document).filter(Boolean)})
      const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
      const done=await fill(safe,result)
+     if(done.interrupted)continue
      for(const f of ready){
        attempted.set(identity(f),(attempted.get(identity(f))||0)+1)
        if(done.includes(f.index)){if(!filled.some(old=>identity(old)===identity(f)))filled.push(f);failures.delete(identity(f))}

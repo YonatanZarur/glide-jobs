@@ -2,14 +2,22 @@
 // Passed as a self-contained function to Chrome's isolated world.
 function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  if(location.href!==expectedURL||location.protocol!=='https:')return {error:'Page changed. Reopen Glide.'}
- const cancelled=()=>location.href!==expectedURL||mode.channel&&globalThis.__glideOwner!==mode.channel
+ const cancelled=()=>gate?.current?.()!==gate?.dialog||location.href!==expectedURL||mode.channel&&globalThis.__glideOwner!==mode.channel
+ const gate=globalThis.__glideGate?.()
  if(cancelled())return {error:'Page changed or paused'}
  const entries=[]
+ const details={}
+ const track=(f,action,data={})=>{
+   if(!mode.trace)return
+   const item=details[f.index]??={started:Date.now(),actions:[]}
+   item.actions.push({action,ms:Date.now()-item.started})
+   Object.assign(item,data)
+ }
+ const output=(done,used)=>({done,...(used&&Object.keys(used).length?{used}:{}),...(mode.trace?{details}:{})})
  const issues=[]
  const blocks=new Map()
  const adapter=globalThis.__glideAdapter||{}
  const combine=(...sels)=>sels.filter(Boolean).join(',')
- const gate=globalThis.__glideGate?.()
  if(gate?.login)return {error:'Finish sign-in or verification on the employer site before filling.'}
  if(document.documentElement&&!mode.verify){
    for(const el of document.querySelectorAll(combine('[role=alert],.field-error,.validation-error,.invalid-feedback,[data-automation-id=inputError]',adapter.error))){
@@ -17,9 +25,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    if([...document.querySelectorAll('form [aria-busy=true],form select:disabled[required],form progress:not([value]),form [role=progressbar]:not([aria-valuenow="100"])')].some(el=>el.checkVisibility()))issues.push('Waiting for upload or pending fields.')
  }
+ if(gate?.blocked)issues.push(gate.consequential?'Decision required in the active dialog.':'Complete the active dialog on site.')
  const adp=adapter.id==='adp'||location.hostname==='recruiting.adp.com'
  const txt=node=>node?.innerText?.trim()||node?.textContent?.trim()||''
- const visible=e=>!e.disabled&&!e.readOnly&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
+ const calendar=e=>e.readOnly&&e.tagName==='INPUT'&&e.matches('[aria-haspopup=dialog][aria-controls],[aria-haspopup=grid][aria-controls]')
+ const visible=e=>!e.disabled&&(!e.readOnly||calendar(e))&&!e.closest('[inert],[hidden],[aria-hidden=true]')&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})&&e.getBoundingClientRect().width>2
  const territory=e=>e.tagName==='BUTTON'&&e.type!=='submit'&&e.closest('[role=group][aria-label],[role=group][aria-labelledby]')&&(/^select (?:one|an option)[. …]*$/i.test(txt(e))||mode.verify&&instructions?.some(f=>f.type==='dropdown'&&txt(e)===f.value))
  const controls='input:not([type=hidden]),select,textarea,[role=combobox],[role=listbox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget],[role=group][aria-label] button,[role=group][aria-labelledby] button'
  const custom=e=>e.tagName!=='SELECT'&&(territory(e)||e.matches?.('[role=combobox],[role=listbox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget]'))
@@ -219,7 +229,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const valueText=e=>tidy(e.tagName==='INPUT'?e.value:txt(e.querySelector?.('.k-input,.k-input-value-text,[data-automation-id=selectedItem]')||e))
  const menu=e=>{
    const ids=[e.getAttribute('aria-controls'),e.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/)
-   const list=ids.filter(Boolean).map(id=>(e.ownerDocument||document).getElementById(id)).find(Boolean)
+   const list=ids.filter(Boolean).map(id=>byId(e,id)).find(n=>n&&n!==e)
    if(list)return list
    if(territory(e)){
      const lists=e.closest('[role=group]').querySelectorAll('[role=listbox]')
@@ -243,18 +253,50 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const canOpen=e=>!unsafe(e)&&
    (territory(e)||e.matches('[aria-haspopup=listbox],[role=combobox],button[data-automation-id=selectWidget],.k-dropdown,.k-picker')||
     (e.matches('[role=listbox]')&&(e.hasAttribute('aria-expanded')||e.hasAttribute('aria-owns')||adp)))
- const openChoices=async e=>{
+ // Collect labels, never detached list items. Reacquire the chosen row on the
+ // second opening because virtual lists recycle nodes while scrolling.
+ const explore=async (e,options,target,close,f)=>{
+   const labels=new Set()
+   const list=options[0]?.closest?.('[role=listbox],ul.k-list')||menu(e)
+   let box=list
+   for(let n=options[0]?.parentElement;n&&n!==list?.parentElement?.parentElement&&n!==e.ownerDocument?.body;n=n.parentElement){
+     if(n.clientHeight&&n.scrollHeight>n.clientHeight+1&&/auto|scroll/.test(getComputedStyle(n).overflowY)){box=n;break}
+   }
+   const virtual=box?.clientHeight&&box.scrollHeight>box.clientHeight+1
+   if(virtual&&box.scrollTop){box.scrollTop=0;await delay(70)}
+   for(let step=0;step<=56&&!cancelled()&&e.isConnected;step++){
+     if(virtual&&list)options=choicesIn(list).filter(visible)
+     const names=options.map(o=>tidy(txt(o)))
+     if(new Set(names).size!==names.length)return {options:[],labels:[],close}
+     for(const name of names)labels.add(name)
+     if(target&&names.includes(target)||!virtual||!list||box.scrollTop+box.clientHeight>=box.scrollHeight-1)break
+     const y=box.scrollTop
+     box.scrollTop+=Math.max(1,box.clientHeight-8)
+     if(box.scrollTop===y)break
+     if(f)track(f,'scroll')
+     await delay(65)
+     for(let i=0;i<8&&loading(list);i++)await wake(list,100)
+   }
+   return {options,labels:[...labels],close}
+ }
+ const openChoices=async (e,target,f)=>{
    const lists=()=>roots.flatMap(root=>[...root.querySelectorAll('[role=listbox],ul.k-list')]).filter(visible)
    const before=new Set(lists())
    const opened=e.getAttribute('aria-expanded')==='true'
    const trigger=adp?e.querySelector('.k-dropdown-wrap,.k-select,.k-input')||e:e
    const toggle=()=>{if(!unsafe(trigger))trigger.click()}
-   if(!opened)toggle()
+   if(!opened){
+     if(f)track(f,'open')
+     toggle()
+   }
    const close=()=>{
      if(!opened&&e.isConnected&&(e.getAttribute('aria-expanded')==='true'||lists().some(n=>!before.has(n))))toggle()
    }
    for(let i=0,end=Date.now()+7000;Date.now()<end&&!cancelled()&&e.isConnected;i++){
-     if(i===7&&adp&&!unsafe(trigger)&&!opened&&e.getAttribute('aria-expanded')!=='true'&&!lists().some(n=>!before.has(n))){
+     if(i===7&&!loading(menu(e))&&!unsafe(trigger)&&!opened&&e.getAttribute('aria-expanded')!=='true'&&!lists().some(n=>!before.has(n))){
+       if(f)track(f,'pointer open')
+       trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,buttons:1}))
+       if(e.getAttribute('aria-expanded')==='true'||lists().some(n=>!before.has(n)))continue
        trigger.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}))
        trigger.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}))
      }
@@ -265,7 +307,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const added=lists().filter(n=>!before.has(n)&&n!==e)
        if(added.length===1)options=choicesIn(added[0]).filter(visible)
      }
-     if(options.length)return {options,close}
+     if(options.length)return explore(e,options,target,close,f)
+     if(i===14&&!opened&&!lists().length&&e.getAttribute('aria-expanded')!=='true'){
+       if(f)track(f,'keyboard open')
+       e.focus?.();e.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))
+     }
      if(adp&&i>4&&choicesFor(e).length)return {options:choicesFor(e),close}
    }
    return {options:[],close}
@@ -277,7 +323,9 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  // Keep the attempt budget in the isolated document across popup, queue and observer rescans.
  const cache=globalThis.__glideSelections??={attempts:new Map(),committed:new WeakMap()}
  cache.ids??=new Map()
- const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id,e.getAttribute('aria-controls')])
+ cache.models??=new WeakMap()
+ cache.address??=new Map()
+ const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id])
  const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.ordinal,f.label,f.type,f.value])
  const prompt=e=>e.closest(combine(adapter.field,'[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]'))
  const selected=e=>{
@@ -285,17 +333,27 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    return node&&tidy(txt(node))&&!placeholder(txt(node))?node:null
  }
  const model=e=>{
-   const box=prompt(e)
+   let box=prompt(e)
    if(!box)return
+   // React Select places its form input beside the control, outside it.
+   if(box.matches?.('.select__control,[class*="-control"]')&&!box.querySelector('input[type=hidden]')&&
+     box.parentElement?.querySelectorAll('[role=combobox]').length===1&&box.parentElement.querySelector(':scope > input[type=hidden]'))box=box.parentElement
    const fields=box.querySelectorAll('input[type=hidden]')
    if(fields.length===1)return fields[0]
    return [...fields].find(n=>n.name&&n.name===e.name)
+ }
+ const registered=(e,f)=>{
+   const hidden=model(e),expected=cache.ids.get(identityKey(e,f.label))
+   if(hidden&&hidden.value&&(!expected||hidden.value===expected))cache.models.set(hidden,hidden.value)
+   return e.getAttribute('aria-expanded')!=='true'&&valueText(e).toLowerCase()===tidy(f.value).toLowerCase()&&
+     (!hidden||!!hidden.value&&(!expected||expected===hidden.value))
  }
  const committed=(e,f)=>{
    const chip=selected(e),hidden=model(e)
    if(e.getAttribute('aria-expanded')==='true'||e.getAttribute('aria-invalid')==='true')return false
    const prior=cache.ids.get(identityKey(e,f.label))
    if(hidden&&(!hidden.value||prior&&prior!==hidden.value||!prior&&!chip&&cache.committed.get(e)!==hidden.value))return false
+   if(hidden?.value)cache.models.set(hidden,hidden.value)
    if(chip)return matchesLookup(txt(chip),f)
    if(hidden&&hidden.value)return matchesLookup(e.value,f)||!e.value&&(prior===hidden.value||cache.committed.get(e)===hidden.value)
    return matchesLookup(e.value,f)&&cache.committed.get(e)===e.value
@@ -318,6 +376,28 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      const attempts=cache.attempts.get(id)||0
      if(!f.explicit&&attempts>=2)continue
      cache.attempts.set(id,attempts+1)
+     if(calendar(e)){
+       const date=f.value,linked=e.getAttribute('aria-controls')
+       if(!/^\d{4}-\d\d-\d\d$/.test(date)||!['gradDate','schoolStart','availability','endDate'].includes(f.kind)||unsafe(e)||attempts)continue
+       track(f,'open calendar')
+       e.click()
+       for(let i=0;i<24&&location.href===expectedURL&&(!mode.channel||globalThis.__glideOwner===mode.channel);i++){
+         await delay(80)
+         const panel=byId(e,linked)
+         if(!e.isConnected||e.value||!panel||!visible(panel)||!panel.matches('[role=grid],dialog,[role=dialog]'))continue
+         const live=globalThis.__glideGate?.()
+         if(live?.login||live?.consequential||live?.dialog&&!live.dialog.contains(panel))break
+         const days=[...panel.querySelectorAll('button[type=button][data-date]')].filter(n=>visible(n)&&n.dataset.date===date&&
+           !n.matches('[aria-disabled=true],[formaction]')&&!n.closest('a')&&/^0?\d{1,2}$/.test(txt(n))&&Number(txt(n))===Number(date.slice(-2)))
+         if(days.length!==1)continue
+         track(f,'choose calendar day')
+         days[0].click()
+         await delay(140)
+         if(e.value===date&&!visible(panel)&&!cancelled()){done.push(f.index);cache.attempts.delete(id)}
+         break
+       }
+       continue
+     }
      if(f.type==='lookup'){
        if(selected(e)||model(e)?.value||unsafe(e)||f.value.length>180)continue
        const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value')?.set
@@ -326,7 +406,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const selector=combine('[role=option],[data-automation-id=promptOption],li.ui-menu-item',adapter.option)
        const before=new Set([...doc.querySelectorAll(selector)].filter(visible))
        const type=value=>{set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}))}
-       const phrase=attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
+       const region=f.kind==='state'&&f.alternatives?.find(s=>f.value.length===2?/^[A-Za-z ]{3,}$/.test(s):/^[A-Z]{2}$/.test(s))
+       const phrase=attempts&&region?region:attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
        e.focus()
        const openFirst=(f.strategy==='open-first')!==!!attempts
        used[f.index]=openFirst?'open-first':'type-first'
@@ -335,6 +416,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
          e.click()
          e.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))
        }
+       track(f,used[f.index])
        type(phrase)
        try{
          const start=Date.now()
@@ -346,13 +428,18 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
            let options=choicesFor(e).filter(visible)
            const list=menu(e)
            if(loading(list)||loading(prompt(e)))continue
+           if(region&&!attempts&&!options.length&&Date.now()-start>1550){track(f,'retry with region alias');break}
            if(!list&&!e.hasAttribute?.('aria-controls')&&!e.hasAttribute?.('aria-owns')){
              const fresh=[...doc.querySelectorAll(selector)].filter(n=>visible(n)&&!before.has(n))
              const owners=new Set(fresh.map(n=>n.closest('[role=listbox]')||n.parentElement))
              if(owners.size===1)options=fresh
            }
+           if(mode.trace&&options.length)details[f.index].available=options.map(o=>tidy(txt(o)))
            const exact=options.filter(o=>tidy(txt(o)).toLowerCase()===tidy(f.value).toLowerCase())
-           if(!exact.length&&Date.now()-start>=300)exact.push(...options.filter(o=>matchesLookup(txt(o),f)))
+           if(!exact.length&&Date.now()-start>=300){
+             const specific=options.filter(o=>f.equivalents?.some(s=>norm(s)===norm(txt(o))))
+             exact.push(...(specific.length?specific:options.filter(o=>matchesLookup(txt(o),f))))
+           }
            if(!exact.length&&list&&options.length&&scrolls<32&&list.scrollHeight>list.scrollTop+list.clientHeight+1){
              list.scrollTop+=Math.max(1,list.clientHeight-8)
              scrolls++
@@ -373,7 +460,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
              if(!cancelled()&&active?.id===option.id&&list.contains(active)&&visible(active)&&!unsafe(active)&&
                 active.getAttribute('aria-disabled')!=='true'&&matchesLookup(txt(active),f)&&
                 (!optionID||(active.getAttribute('data-value')||active.getAttribute('data-id'))===optionID))key('Enter')
-           }else choose(option)
+             track(f,'keyboard')
+           }else {track(f,'pointer');choose(option)}
            for(let j=0;j<45&&!cancelled();j++){
              await delay(65)
              if(!e.isConnected)break
@@ -405,18 +493,33 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        continue
      }
      if(!canOpen(e)||!f.choices.includes(f.value))continue
-     const {options,close}=await openChoices(e)
+     const {options,close}=await openChoices(e,f.value,f)
      const exact=options.filter(o=>visible(o)&&tidy(txt(o))===f.value)
      if(exact.length===1&&!cancelled()&&e.isConnected&&getLabel(e)===f.label&&
         !unsafe(exact[0])){
-       choose(exact[0])
-       await delay(160)
+       const item=exact[0],code=item.getAttribute('data-value')||item.getAttribute('data-id')
+       if(code&&model(e))cache.ids.set(identityKey(e,f.label),code)
+       if(attempts&&item.id&&e.getAttribute('aria-expanded')==='true'){
+         track(f,'keyboard')
+         const press=key=>e.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+         for(let i=0;i<Math.min(60,options.length)&&byId(e,e.getAttribute('aria-activedescendant'))!==item&&!cancelled();i++){
+           press('ArrowDown');await delay(35)
+         }
+         if(!cancelled()&&item.isConnected&&byId(e,e.getAttribute('aria-activedescendant'))===item&&tidy(txt(item))===f.value)press('Enter')
+       }else{
+         track(f,attempts?'pointerdown':'click')
+         if(attempts&&item.ownerDocument)item.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,buttons:1}))
+         if(item.isConnected)choose(item)
+       }
+       for(let i=0;i<15&&e.isConnected&&!registered(e,f)&&!cancelled();i++)await delay(65)
        e.blur?.()
-       if(valueText(e).toLowerCase()===tidy(f.value).toLowerCase()){done.push(f.index);cache.attempts.delete(id)}
+       if(!e.isConnected||registered(e,f)){done.push(f.index);cache.attempts.delete(id)}
+       else close()
      }else close()
-     }catch{continue}
+     }catch{track(f,'exception',{reason:'menu interaction error'})}
+     finally{track(f,done.includes(f.index)?'registered':'unverified')}
    }
-   return Object.keys(used).length?{done,used}:{done}
+   return output(done,used)
  }
  // ADP places the required marker on a section heading. Several unrelated
  // questions may share an empty name and the same "Decline" caption.
@@ -468,7 +571,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if(/identification of gender/i.test(page))identify('Voluntary self-identification of gender',['Male','Female','Other','Decline to identify'])
    if(/protected veteran/i.test(page))identify('Voluntary self-identification as a protected veteran',['I am a protected veteran','I am not a protected veteran','I choose not to self identify'])
  }
- const lookup=e=>e.tagName==='INPUT'&&['text','search'].includes(e.type)&&
+ const lookup=e=>!calendar(e)&&e.tagName==='INPUT'&&['text','search'].includes(e.type)&&
    (e.matches(combine('[role=combobox],[aria-autocomplete=list],[data-automation-id=searchBox]',adapter.lookup))||
     e.closest('[data-automation-id=multiSelectContainer],[data-automation-id=multiSelectInputContainer]'))
  const seen=new Set()
@@ -503,10 +606,14 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      }
      choices=choicesFor(e).map(o=>tidy(txt(o)))
      manual=e.getAttribute('aria-disabled')==='true'
-   }else if(custom(e)){
+   }else if(custom(e)&&!calendar(e)){
      if(e.closest('[role=option]')||e.querySelector?.('input:not([type=hidden]),select')&&[...e.querySelectorAll('input,select')].some(visible))continue
      const text=valueText(e)
-     if(!mode.verify&&text&&!placeholder(text))continue
+     if(!mode.verify&&text&&!placeholder(text)){
+       const prior=cache.ids.get(identityKey(e,label))
+       if(prior&&model(e)?.value!==prior)issues.push('Check selection on site — '+label)
+       continue
+     }
      choices=choicesFor(e).map(o=>tidy(txt(o)))
      manual=e.getAttribute('aria-disabled')==='true'||e.getAttribute('aria-multiselectable')==='true'||e.type==='submit'
    }else if(e.type==='radio'){
@@ -555,7 +662,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const hint=(e.getAttribute('aria-describedby')?.split(/\s+/).map(id=>txt(byId(e,id))).join(' ')?.trim()||e.placeholder||'').slice(0,300)
    const attributes=[e.name,e.id,e.autocomplete,e.getAttribute('data-automation-id')].filter(Boolean).join(' ').slice(0,250)
    const component=[adapter.id||'universal',e.tagName,e.getAttribute('role'),!!e.getAttribute('aria-controls'),!!model(e),!!e.closest('[data-automation-id=multiSelectContainer]')].join('/')
-   entries.push({e,group,component,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
+   entries.push({e,group,component,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:calendar(e)?e.type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
    }catch{issues.push('Unreadable control')}
  }
  if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
@@ -576,6 +683,44 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    if(globalThis.__glidePage)globalThis.__glidePage.unanswered=fields
    const scan={fields,...posting(),url:location.href,issues}
+   if(mode.trace)scan.debug={platform:adapter.id||'universal',section:globalThis.__glidePage?.section||txt(document.querySelector('[aria-current=step],h2')),controls:entries.slice(0,50).map(({e})=>e&&globalThis.__glideStructure?.(e))}
+   if(gate?.blocked&&!gate.consequential&&!fields.length&&!mode.quick&&issues.length===1){
+     const dialog=gate.dialog
+     const candidates=[...dialog.querySelectorAll('button[type=button]')].filter(b=>visible(b)&&!b.hasAttribute('formaction')&&!b.closest('a')&&!b.getAttribute('aria-disabled'))
+     // Compare only complete address fields filled by this document. A new
+     // apartment number, different street or changed postal code requires review.
+     if(/^(?:verify (?:your )?address|suggested address(?:es)?|address verification)$/i.test(txt(dialog.querySelector('h1,h2,h3'))||dialog.ariaLabel||'')){
+       const saved=cache.address
+       const row=['address','address2','city','state','zip'].filter(k=>k!=='address2'||saved.has(k)).map(k=>saved.get(k))
+       const sameForm=row.every(x=>x?.node.isConnected&&x.node.form===row[0].node.form&&x.actual===x.node.value)
+       if(sameForm&&!nodes.some(n=>!dialog.contains(n)&&n.value&&/apartment|suite|address (?:line )?2/i.test(basicLabel(n))&&n!==saved.get('address2')?.node)){
+         const cleanAddress=s=>s.toLowerCase().replace(/[,\s]+/g,' ').trim()
+         const locations=row.reduce((lines,x)=>lines.flatMap(line=>x.values.map(v=>line+' '+v)),['']).map(cleanAddress)
+         const exact=candidates.filter(b=>b.matches('[role=option]')&&locations.includes(cleanAddress(txt(b)))&&(!b.ariaLabel||b.ariaLabel===txt(b)))
+         if(exact.length===1&&!cancelled()&&!globalThis.__glideDialogs?.has(dialog)){
+           ;(globalThis.__glideDialogs??=new WeakSet()).add(dialog)
+           exact[0].click()
+           return (async()=>{
+             for(let i=0;i<12&&gate.current()===dialog;i++)await delay(75)
+             if(gate.current()!==dialog&&row.every(x=>x.node.isConnected&&x.node.value===x.actual))scan.resolvedDialog=true
+             return scan
+           })()
+         }
+       }
+     }
+     const inputs=[...dialog.querySelectorAll('input:not([type=hidden]),textarea,select')].filter(visible)
+     const safe=inputs.length&&inputs.every(n=>globalThis.__glideDialogValues?.get(n)===n.value&&n.value&&n.validity.valid&&n.getAttribute('aria-invalid')!=='true')
+     const done=candidates.filter(b=>/^(done|save details|save information)$/i.test(txt(b))&&!b.hasAttribute('aria-haspopup')&&(!b.ariaLabel||b.ariaLabel===txt(b)))
+     if(safe&&done.length===1&&!cancelled()&&!globalThis.__glideDialogs?.has(dialog)){
+       ;(globalThis.__glideDialogs??=new WeakSet()).add(dialog)
+       done[0].click()
+       return (async()=>{
+         for(let i=0;i<12&&gate.current()===dialog;i++)await delay(75)
+         if(gate.current()!==dialog)scan.resolvedDialog=true
+         return scan
+       })()
+     }
+   }
    const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick)
    if(!pending.length)return scan
    return (async()=>{
@@ -583,9 +728,9 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const {e}=entries[fields.indexOf(f)]
        try{
        if(!canOpen(e)||!e.isConnected||location.href!==expectedURL){f.manual=true;continue}
-       if(!f.choices.length){
-         const {options,close}=await openChoices(e)
-         f.choices=options.map(o=>tidy(txt(o)))
+       if(!f.choices.length||menu(e)?.scrollHeight>menu(e)?.clientHeight){
+         const {options,labels,close}=await openChoices(e)
+         f.choices=labels||options.map(o=>tidy(txt(o)))
          close()
          await delay(60)
        }
@@ -609,7 +754,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      if(f.type==='file')ok=e.files?.[0]?.name===f.value
      if(f.type==='select-one')ok=tidy(e.selectedOptions?.[0]?.text||'')===f.value
      if(f.type==='select-multiple')ok=JSON.stringify([...e.selectedOptions].map(o=>tidy(o.text)).sort())===JSON.stringify(f.value.split('\n').sort())
-     if(f.type==='dropdown')ok=valueText(e).toLowerCase()===f.value.toLowerCase()
+     if(f.type==='dropdown')ok=registered(e,f)
      if(f.type==='lookup')ok=committed(e,f)
      if(ok)done.push(f.index)
      else changed.push(f.index)
@@ -618,13 +763,15 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  }
  for(const f of instructions){
    try{
+   if(cancelled())break
+   track(f,f.type)
    // Earlier answers may have removed controls or revealed new ones.
    const same=x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part&&x.type===f.type&&x.required===f.required&&(!f.context||(x.context||'')===(f.context||''))
    const at=fields[f.index]&&same(fields[f.index])?f.index:fields.findIndex(same)
    const entry=entries[at],current=fields[at]
    if(!entry||current.manual||f.manual||f.hint!==undefined&&current.hint!==f.hint||f.attributes!==undefined&&current.attributes!==f.attributes||!f.value||current.label!==f.label||current.type!==f.type||current.required!==f.required||(f.type!=='dropdown'&&f.type!=='lookup'&&JSON.stringify(current.choices)!==JSON.stringify(f.choices)))continue
    let {e,group}=entry
-   if(f.type==='dropdown'||f.type==='lookup'){dropdowns.push({e,f});continue}
+   if(calendar(e)||f.type==='dropdown'||f.type==='lookup'){dropdowns.push({e,f});continue}
    if(e.type!==f.type||!e.isConnected||location.href!==expectedURL||e.disabled||e.readOnly)continue
    if(f.type==='radio'){
      if(group.some(n=>n.checked))continue
@@ -676,10 +823,15 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      e.dispatchEvent(new FocusEvent('blur'))
      e.dispatchEvent(new FocusEvent('focusout',{bubbles:true}))
    }
+   if(f.kind&&['address','address2','city','state','zip'].includes(f.kind)&&e.value&&e.validity.valid&&e.type!=='file'){
+     cache.address.set(f.kind,{node:e,actual:e.value,values:[f.value,...(f.equivalents||[])]})
+   }
+   if(gate?.blocked&&e.value===f.value)(globalThis.__glideDialogValues??=new WeakMap()).set(e,e.value)
    done.push(f.index)
-   }catch{continue}
+   }catch{track(f,'exception',{reason:'field interaction error'})}
  }
- return dropdowns.length?finish(done):{done}
+ if(gate?.current?.()!==gate?.dialog)return {...output(done),interrupted:true}
+ return dropdowns.length?finish(done):output(done)
 }
 
 export {inspectForm}

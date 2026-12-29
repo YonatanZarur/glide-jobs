@@ -40,11 +40,15 @@ export async function similarity(a,b){
    return dot(await embed(a),await embed(b))
  }catch{encoder=false}
 }
-export async function classify(text,examples){
+export async function classify(text,examples,trace=false){
  if(encoder===false||!text||text.length>240||!fs.existsSync(root+'onnx/model_quantized.onnx'))return
  if(!predictions.has(examples))predictions.set(examples,new Map())
  const bucket=predictions.get(examples)
- if(bucket.has(text)){metrics.hits++;return bucket.get(text)}
+ if(bucket.has(text)){
+   metrics.hits++
+   const result=await bucket.get(text)
+   return trace&&result?{...result,model:'cache'}:result
+ }
  return cache(bucket,text,predict(text,examples))
 }
 async function predict(text,examples){
@@ -60,7 +64,7 @@ async function predict(text,examples){
      scores.push({key,score})
    }
    scores.sort((a,b)=>b.score-a.score)
-   return {...scores[0],margin:scores[0].score-scores[1].score}
+   return {...scores[0],model:'MiniLM',margin:scores[0].score-scores[1].score}
  }catch{
    if(encoder)console.warn('Local encoder unavailable. Using deterministic rules.')
    encoder=false

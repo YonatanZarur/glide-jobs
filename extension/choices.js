@@ -41,6 +41,11 @@ export function variants(value,name,country){
 }
 export function lookupOptions(value,name,p){
  const alternatives=variants(value,name,p.country)
+ if(name==='school'&&p.schoolLocation&&value===p.school)alternatives.push(value+', '+p.schoolLocation)
+ if(name==='degree'){
+   const tier=groups.degree.find(g=>g.some(s=>normalize(s)===normalize(value)))?.[0]
+   if(['BS','BA','MS'].includes(tier))alternatives.push(...groups.degree[tier==='MS'?1:0])
+ }
  if(['currentLocation','city'].includes(name)&&p.city&&p.state&&(value===p.city||value===p.city+', '+p.state)){
    const country=p.country?[p.country,...variants(p.country,'country')]:[]
    for(const state of [p.state,...variants(p.state,'state',p.country)]){

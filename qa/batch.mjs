@@ -12,20 +12,23 @@ import {gzipSync} from 'node:zlib'
 import {normalize} from '../jobs.mjs'
 const platforms=process.argv.includes('--platforms')
 const unfamiliar=process.argv.includes('--unfamiliar')
-const regress=platforms||unfamiliar||process.argv.includes('--regression')
-const {fixtures,moreFixtures,profile,html,verify}=await import(platforms?'./platforms.mjs':unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
+const edges=process.argv.includes('--edges'),diagnose=edges||process.argv.includes('--diagnose'),pristine=diagnose&&process.argv.includes('--pristine')
+const regress=diagnose||platforms||unfamiliar||process.argv.includes('--regression')
+const {fixtures,moreFixtures,profile,html,verify}=await import(edges?'./edges.mjs':diagnose?'./diagnose.mjs':platforms?'./platforms.mjs':unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'glide-batch-'))
 const localPort=String(23000+Math.floor(Math.random()*16000))
-const ext=path.join(temp,'ext'),base='http://127.0.0.1:'+localPort+'/',cache=path.join(temp,'cache.gz')
-fs.cpSync('extension',ext,{recursive:true})
-for(const name of ['engine','background','bridge']){
- const file=ext+'/'+name+'.js'
- fs.writeFileSync(file,fs.readFileSync(file,'utf8').replaceAll('127.0.0.1:4317','127.0.0.1:'+localPort))
+const source=path.resolve(process.env.GLIDE_TEST_EXTENSION||'extension'),ext=pristine?source:path.join(temp,'ext'),base='http://127.0.0.1:'+(diagnose?4317:localPort)+'/',cache=path.join(temp,'cache.gz')
+if(!pristine){
+  fs.cpSync(source,ext,{recursive:true})
+  if(!diagnose)for(const name of ['engine','background','bridge']){
+   const file=ext+'/'+name+'.js'
+   fs.writeFileSync(file,fs.readFileSync(file,'utf8').replaceAll('127.0.0.1:4317','127.0.0.1:'+localPort))
+  }
+  const manifest=JSON.parse(fs.readFileSync(ext+'/manifest.json'))
+  manifest.host_permissions=['http://127.0.0.1/*','https://jobs.test/*','https://other.test/*']
+  delete manifest.optional_host_permissions
+  fs.writeFileSync(ext+'/manifest.json',JSON.stringify(manifest))
 }
-const manifest=JSON.parse(fs.readFileSync(ext+'/manifest.json'))
-manifest.host_permissions=['http://127.0.0.1/*','https://jobs.test/*','https://other.test/*']
-delete manifest.optional_host_permissions
-fs.writeFileSync(ext+'/manifest.json',JSON.stringify(manifest))
 const key=temp+'/key.pem',cert=temp+'/cert.pem'
 execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',key,'-out',cert,'-subj','/CN=jobs.test'],{stdio:'ignore'})
 const fingerprint=createHash('sha256').update(new X509Certificate(fs.readFileSync(cert)).publicKey.export({format:'der',type:'spki'})).digest('base64')
@@ -54,11 +57,17 @@ const start=Date.now(),outgoing=new Set(),errors=[]
 try{
  await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('Test port unavailable')})])
  const launchBrowser=async()=>{
-   ctx=await chromium.launchPersistentContext(path.join(temp,'browser'),{channel:'chromium',headless:true,args:['--ignore-certificate-errors-spki-list='+fingerprint,'--no-proxy-server','--host-resolver-rules=MAP jobs.test 127.0.0.1:'+port+', MAP other.test 127.0.0.1:'+port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--renderer-process-limit=6']})
+   ctx=await chromium.launchPersistentContext(path.join(temp,'browser'),{channel:'chromium',headless:!process.argv.includes('--headed'),args:['--ignore-certificate-errors-spki-list='+fingerprint,'--no-proxy-server','--host-resolver-rules=MAP jobs.test 127.0.0.1:'+port+', MAP other.test 127.0.0.1:'+port+', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--renderer-process-limit=6']})
    ctx.setDefaultTimeout(7000)
 
    await ctx.route('**/*',async route=>{
      const u=new URL(route.request().url())
+     if(diagnose&&u.origin+'/'===base){
+       const req=route.request(),headers={...req.headers(),origin:'http://127.0.0.1:'+localPort}
+       delete headers.host
+       const response=await ctx.request.fetch(req.url().replace(':4317',':'+localPort),{method:req.method(),headers,data:req.postDataBuffer()||undefined,maxRedirects:0})
+       return route.fulfill({response})
+     }
      if(u.origin+'/'===base||u.protocol==='chrome-extension:')return route.continue()
      if(!['jobs.test','other.test'].includes(u.hostname)){outgoing.add(u.host);return route.abort()}
      return route.continue()
@@ -128,6 +137,11 @@ try{
  const until=async(check,ms=30000)=>{
    const end=Date.now()+ms
    do{await sleep(350);await sync();if(await check())return}while(Date.now()<end)
+   console.error('Queue evidence',await q.evaluate(async()=>{
+     const tasks=Object.keys(localStorage).filter(k=>k.startsWith('queue-')).map(k=>JSON.parse(localStorage[k]))
+     const counts=tasks.reduce((m,r)=>{m[r.automation]=(m[r.automation]||0)+1;return m},{})
+     return {counts,locks:(await navigator.locks.query()).held.map(l=>l.name).slice(0,12),first:tasks.slice(0,2).map(r=>[r.phase,r.automation,r.lastError])}
+   }))
    throw Error('Timed out waiting for '+check.toString().slice(0,125))
  }
  const clicked=new Set()

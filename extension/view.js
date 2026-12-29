@@ -36,6 +36,7 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
    add(title,'strong',f.part?f.label+' ('+f.part+')':f.label||'Unlabeled field')
    if(f.document)add(row,'p','Check to attach. The site may upload this file immediately.')
    if(request.fields[f.index]?.followUp)add(row,'p','Choosing No will reveal a follow-up question.')
+   if(f.operationFailed){add(row,'p','Glide knows this answer, but could not select a unique option. Choose it on the site or retry the field.');if(f.manual)continue}
    if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
    if(f.value&&!f.failed){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    if(f.failed)add(row,'p','The site did not accept '+f.value+'. Correct it here or choose the option on site.')

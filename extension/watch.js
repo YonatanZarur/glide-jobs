@@ -4,11 +4,16 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
  const visible=e=>!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getBoundingClientRect().width>0&&e.checkVisibility({visibilityProperty:true,opacityProperty:true})
  const auth='input[type=password],input[autocomplete=one-time-code]'
  const excluded='nav,footer,[role=search],form[action*="newsletter" i],form[action*="subscribe" i]'
- const applicant='input:not([type=hidden],[type=search],[type=password],[autocomplete=one-time-code],[type=submit],[type=button]),textarea,select,[role=combobox],button[data-automation-id=selectWidget],[role=group][aria-label] button'
+ const applicant='input:not([type=hidden],[type=search],[type=password],[autocomplete=one-time-code],[type=submit],[type=button]),textarea,select,[role=combobox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget],[role=group][aria-label] button'
  // A chat launcher can expose a combobox even on a job description.
  const assistant=n=>n.matches?.('[role=combobox],input,textarea')&&
    (!!n.closest('[data-automation-id=chatbot],.oda-chat-wrapper,[aria-label="Chat assistant" i]')||
    /^(?:ask me something|ask a question about this job)[.!?]*$/i.test((n.getAttribute('aria-label')||n.placeholder||n.innerText||'').trim()))
+ const overlays='dialog[open],[aria-modal=true],[role=alertdialog],[role=dialog],.modal.show,[popover]:popover-open'
+ function current(roots){
+   const layers=roots.flatMap(root=>[...root.querySelectorAll(overlays)].filter(visible))
+   return layers.findLast(el=>el.matches(':modal'))||layers.at(-1)
+ }
  function gate(){
    const roots=[document]
    for(const root of roots){
@@ -34,7 +39,13 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
      !credentials[i].closest('dialog[open],[aria-modal=true]')&&box?.tagName!=='BODY'&&
      !box?.querySelector('input[type=file],input[autocomplete=given-name],input[autocomplete=family-name]'))
    const login=challenge||!!credentials.length&&!optional
-   return {roots,controls:optional?application:controls,login,challenge,skip:e=>assistant(e)||!!optional&&account(e)}
+   const dialog=current(roots)
+   const consequential=dialog&&(dialog.matches('[role=alertdialog]')||
+     /agree|certif|consent|privacy|cookies?|authorization|confirm submission|signature|acknowledge|terms (of|and)|delete|discard/i.test(dialog.innerText))
+   const applicationDialog=dialog&&!consequential&&[...dialog.querySelectorAll('button')].some(b=>visible(b)&&/^(?:next|save and continue|submit application)$/i.test(b.innerText.trim()))
+   const blocked=!!dialog&&!applicationDialog
+   return {roots,dialog,blocked,consequential,current:()=>current(roots),controls:optional?application:controls,login,challenge,
+     skip:e=>assistant(e)||!!optional&&account(e)||!!dialog&&(!dialog.contains(e)||consequential)}
  }
  // Inspect only structural signals. A URL fragment or third-party script alone
  // cannot activate a vendor adapter on an employer's custom domain.
@@ -59,9 +70,10 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
  globalThis.__glideAdapter=adapter
  globalThis.__glideGate=gate
  if(!channel)return {installed:true,platform}
+ globalThis.__glideSteps?.abort()
  globalThis.__glideOwner=channel
  function inspect(first){
-   const {roots,controls,login,challenge}=first||gate()
+   const {roots,controls,login,challenge,dialog,blocked}=first||gate()
    const resume=/required\s*resume[\s\ue000-\uf8ff]*none submitted/i.test(document.body.innerText)
    const apply=[...document.querySelectorAll('button,a,[role=button],input[type=button]')].some(e=>visible(e)&&isApply(label(e)))
    const all=selector=>roots.flatMap(r=>[...r.querySelectorAll(selector)].filter(visible))
@@ -70,9 +82,9 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
    const step=section&&label(section).slice(0,150)
    const actions=roots.flatMap(r=>[...r.querySelectorAll('button,input[type=submit],progress,[role=progressbar]')].filter(visible).map(e=>[label(e),e.disabled,e.getAttribute('aria-valuenow')]))
    const pending=!!all(['[aria-busy=true],progress:not([value])',adapter.busy].filter(Boolean).join(',')).length
-   const ready=!login&&(resume||controls.length>0&&(!apply||controls.length>1||controls[0].closest('form[action*="apply"]')))
+   const ready=!login&&(blocked||resume||controls.length>0&&(!apply||controls.length>1||controls[0].closest('form[action*="apply"]')))
    const invalid=all(['[role=alert],.field-error,.validation-error,.invalid-feedback',adapter.error].filter(Boolean).join(',')).some(e=>e.innerText.trim())
-   const signature=[review&&document.querySelector('dl')?.innerText,pending,actions,invalid,location.href,step,review,login,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.required,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.placeholder,n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
+   const signature=[!!dialog,blocked,dialog?.getAttribute('role'),review&&document.querySelector('dl')?.innerText,pending,actions,invalid,location.href,step,review,login,resume,apply,...controls.map(n=>[n.name,n.id,n.type,n.required,n.getAttribute('aria-invalid'),n.getAttribute('aria-label'),n.placeholder,n.labels?.[0]?.innerText?.slice(0,90),n.options?.length])]
    return {roots,controls,actions,review,step,pending,invalid,ready:!!ready,login,challenge,signature:JSON.stringify(signature)}
  }
  const label=e=>(e.innerText||e.value||e.getAttribute('aria-label')||'').trim()
@@ -81,18 +93,29 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
  let old=inspect(initial),timer,edits,follow
  const emit=(kind,destination,answer)=>chrome.runtime.sendMessage({kind,channel,destination,answer}).catch(()=>{})
  function rescan(){
-   clearTimeout(timer)
+   // A clock, animation or chat widget must not postpone validation indefinitely.
+   if(timer)return
    timer=setTimeout(()=>{
+     timer=null
      const current=inspect()
      if(old.signature!==current.signature||current.controls.some((node,i)=>node!==old.controls[i])){
        old=current;emit('changed')
      }
    },240)
  }
- const observer=new MutationObserver(rescan)
+ // Hidden form values may be cleared long after a virtual selector displayed
+ // a chip. Watch only registered backing inputs, never unrelated hidden tokens.
+ const observer=new MutationObserver(records=>{
+   const models=globalThis.__glideSelections?.models
+   if(models&&records.some(r=>r.attributeName==='value'&&models.has(r.target)&&models.get(r.target)!==r.target.value)){
+     emit('changed')
+     return
+   }
+   if(records.some(r=>r.attributeName!=='value'))rescan()
+ })
  const roots=old.roots
  for(const root of roots){
-   observer.observe(root,{childList:true,subtree:true,attributes:true,characterData:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','aria-label','style','class','aria-current','aria-busy','aria-valuenow']})
+   observer.observe(root,{childList:true,subtree:true,attributes:true,characterData:true,attributeFilter:['hidden','disabled','aria-hidden','required','aria-invalid','aria-label','style','class','aria-current','aria-busy','aria-valuenow','open','aria-modal','role','value']})
    root.addEventListener('click',click,true)
    root.addEventListener('change',edited,true)
    root.addEventListener('input',edited,true)

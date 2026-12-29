@@ -218,7 +218,7 @@ async function api(req,res,action){
     for(const input of b.fields){
       const f={...input,label:str(input.label,1000),prediction:undefined}
       const predict=!confirmed.has(clean(f.label))&&(f.required||!state.profile.scope||['all','known'].includes(state.profile.scope))&&!['file','input_file'].includes(f.type)
-      b.predictions.push(predict?await interpret(f):null)
+      b.predictions.push(predict?await interpret(f,true):null)
     }
     if(vault.session(token)!==session)fail('Sign in again.',401)
     if(b.predictions.length)state=vault.read(session)

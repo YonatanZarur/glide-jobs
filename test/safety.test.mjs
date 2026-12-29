@@ -113,3 +113,19 @@ test('previous answers supply citizenship only when confirmed, reusable and cons
  assert.equal(ask([saved,{...saved,value:'No'}]),'')
  assert.equal(ask([{label:'Are you a US citizen or permanent resident?',value:'Yes'}]),'')
 })
+
+test('contact and academic paraphrases use confirmed profile facts without embedding',async()=>{
+ for(const [label,key] of [
+   ['Your primary area of academic focus','major'],['Primary academic field of study','major'],
+   ['Best telephone number to reach you','phone'],['What is the best phone number to contact you?','phone'],
+   ['Town where you currently reside','city'],['City where you live','city']
+ ]){
+   const f={label,required:true,type:'text',choices:[]}
+   assert.equal(resolve(f,p,[],'a').value,p[key],label)
+   assert.equal(await interpret(f),undefined)
+   assert.equal(resolve(f,{},[],'a').value,'')
+ }
+ assert.equal(await value('Town where your university is located'),'')
+ assert.equal(await value('Best phone number to reach you',{context:'Emergency contact'}),'')
+ assert.equal(await value('Secondary area of academic focus'),'')
+})

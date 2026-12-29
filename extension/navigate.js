@@ -5,6 +5,7 @@ export function navigation(url,mode='inspect',expected=''){
  const adapter=globalThis.__glideAdapter||{}
  const combine=(...s)=>s.filter(Boolean).join(',')
  const gate=globalThis.__glideGate?.()
+ if(gate?.blocked)return {blocked:'Resolve the active dialog on site.'}
  if(gate?.login)return {blocked:'Sign in or verify on site'}
  const frames=[...document.querySelectorAll('iframe')].filter(n=>visible(n)&&n.contentDocument?.location.origin===location.origin)
  const docs=gate?.roots||[document,...frames.map(e=>e.contentDocument)]
@@ -17,7 +18,7 @@ export function navigation(url,mode='inspect',expected=''){
  if(receipt||mode==='receipt')return {receipt}
  if(!gate&&all('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],.g-recaptcha,[data-sitekey]').some(e=>!e.closest('.grecaptcha-badge')))return {blocked:'Sign in or verify on site'}
  const error=all(combine('[aria-invalid=true],[role=alert],.field-error,.validation-error,[data-automation-id=inputError]',adapter.error)).find(e=>e.getAttribute('aria-invalid')==='true'||caption(e))
- const controls=all('input:not([type=hidden],[type=submit],[type=button]),select,textarea,[role=combobox]').filter(e=>!e.closest('nav,footer,[role=search],form[role=search]')&&!e.disabled)
+ const controls=all('input:not([type=hidden],[type=submit],[type=button]),select,textarea,[role=combobox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget]').filter(e=>!e.closest('nav,footer,[role=search],form[role=search]')&&!e.disabled)
  const menuLinks=all('[role=menuitem],.dropdown-menu a,[role=menu] a').filter(e=>/^(apply now|apply manually|apply for this (job|position)|apply with resume)$/i.test(caption(e))&&!e.closest('form'))
  const apply=buttons.filter(e=>/^(?:apply(?: now| manually| for this (?:job|position|role))?|start (?:my |your )?application|begin(?: application)?|i['’]m interested)$/i.test(caption(e))&&!e.form&&!e.closest('form'))
  const next=buttons.filter(e=>!/submit|finish|finalize|consent|accept|agree|certif/i.test(e.getAttribute('aria-label')||'')&&/^(?:next(?: step| page| section)?|go to (?:the )?next step|proceed|continue application|save (?:and|&) proceed to (?:the )?(?:following|next) section|continue(?: to (?:next step|review|application))?|save (?:and|&) (?:continue|next)|review(?: application)?|proceed to review)$/i.test(caption(e))&&!e.closest('nav')&&!e.hasAttribute('formaction'))
@@ -42,11 +43,15 @@ export function navigation(url,mode='inspect',expected=''){
    }
    return {ambiguous,final}
  }
+ // Recheck machine-readable actions even when the visible text says Review or Continue.
+ const attributes=[b.name,b.id,b.title,b.value,b.getAttribute('aria-label'),b.getAttribute('data-action'),b.getAttribute('data-automation-id'),b.getAttribute('formaction'),b.getAttribute('onclick')?.match(/(?:requestSubmit|submit(?:Application)?|sendApplication|finalize)\s*\(/i)?.[0]].join(' ')
+ if(/submit|send[-_ ]?(?:my[-_ ]?)?application|finalize|complete[-_ ]?application|certif|consent|agree|accept|sign[-_ ]?in/i.test(attributes))return {blocked:'Review the action on site'}
+ if(kind==='next'&&/^(?:review(?: (?:your )?application)?|final review)$/i.test(step))return {blocked:'Check the final action on site'}
  const dropdown=menuButtons.includes(b)
  const dest=b.href&&!dropdown?new URL(b.href):null
  if(dest&&(dest.protocol!=='https:'||dest.username||dest.password||b.hasAttribute('download')))return {blocked:'Check link on site'}
  const progress=all('progress,[role=progressbar]').map(e=>e.getAttribute('aria-valuenow')||e.getAttribute('value'))
- const signature=JSON.stringify([url,step,progress,dropdown,caption(b),dest?.href,...controls.map(n=>[n.id,n.name,n.type,n.getAttribute('aria-label'),n.labels?.[0]?.innerText?.slice(0,90)])])
+ const signature=JSON.stringify([url,step,attributes,progress,dropdown,caption(b),dest?.href,...controls.map(n=>[n.id,n.name,n.type,n.getAttribute('aria-label'),n.labels?.[0]?.innerText?.slice(0,90)])])
  if(docs.some(doc=>/\bby (?:clicking|selecting|continuing|proceeding|applying)[^.]{0,120}\b(agree|consent|acknowledge|certify|authorize)\b/i.test(doc.body?.innerText||'')))return {blocked:'Review the agreement on site'}
  if(kind==='next'){
    const description=[b.name,b.id,b.title,b.value,b.getAttribute('onclick')?.match(/(?:requestSubmit|submit(?:Application)?)\s*\(/i)?.[0],b.getAttribute('aria-label'),b.getAttribute('data-automation-id'),b.getAttribute('href')].join(' ')

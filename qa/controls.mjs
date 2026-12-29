@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright'
 import {inspectForm} from '../extension/form.js'
+import {followSteps} from '../extension/steps.js'
 import {navigation} from '../extension/navigate.js'
 import {resolve} from '../extension/answers.js'
 import {profile} from './regression.mjs'
@@ -71,4 +72,19 @@ try{
  }
  assert.deepEqual(errors,[])
  console.log('PASS navigation labels and contradictory actions')
+ // A SPA can retain existing fields while appending the next section.
+ for(const [label,ms] of [['Next',5300],['Continue to next step',150],['Review application',200],['Submit Application',50]]){
+   await page.reload()
+   await page.setContent('<label>First name<input value="Sample"></label><button type=button>'+label+'</button>')
+   await page.evaluate(ms=>{
+     window.events=[]
+     window.chrome.runtime={sendMessage:async event=>events.push(event.kind)}
+     document.querySelector('button').onclick=()=>setTimeout(()=>document.body.insertAdjacentHTML('beforeend','<label>Email<input required></label>'),ms)
+   },ms)
+   await run(followSteps,'synthetic','individual')
+   await page.getByRole('button',{name:label}).click()
+   await page.waitForTimeout(ms+850)
+   assert.deepEqual(await page.evaluate(()=>window.events),label==='Submit Application'?[]:['step'],label)
+ }
+ console.log('PASS delayed or appended SPA sections, submit ignored')
 }finally{await browser.close()}

@@ -177,6 +177,7 @@ export async function verify({ctx,page,worker,api,errors,outgoing,listings}){
    console.log('PASS 20 isolated forms, manual recovery, no submissions or external requests')
  }catch(e){
    console.error(await statuses())
+   console.error('Review check',await card(1).innerText(),await tab(1).locator('body').innerText())
    for(const i of [1,5,8,12,14,15])console.error(i,await tab(i)?.evaluate(()=>snapshot()))
    throw e
  }

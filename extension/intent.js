@@ -56,6 +56,9 @@ const attendance=/^(?:where are you (?:currently )?(?:studying|attending) (?:col
 const anchors={school:/^(?:name of |the |current |which |what )?(?:academic |educational )?(?:school|university|college|institution)(?: name| you (?:currently )?attend| of attendance)?$/,graduation:/graduat|(?:complet|finish).*(degree|studies)|degree.*complet/,major:/major|field of study|discipline/,gpa:/gpa|grade point/,linkedin:/linkedin/,github:/github/,email:/e-?mail/,phone:/mobile|telephone|phone/}
 function contextual(f){
  const l=normalize(f.label), section=clean(f.section)
+ if(/^(?:your )?primary (?:area of academic (?:focus|study)|academic (?:focus|field of study))$/.test(l))return ['', 'major']
+ if(/^(?:the )?best (?:telephone|phone) number (?:to|at which (?:we can|to)) (?:reach|contact) you$/.test(l))return ['', 'phone']
+ if(/^(?:city|town) (?:where|in which) you (?:currently )?(?:live|reside)$/.test(l))return ['', 'city']
  if(/^what (?:u\.?s\.? )?state do you (?:currently )?(?:reside|live) in$/.test(l))return ['', 'state']
  if(/^(?:this role applies only to students currently enrolled in a school or education program\. )?are you currently enrolled in (?:a school or education program|a university|a college|a degree program)$/.test(l))return ['', 'enrolled']
  if(/^(?:website\/portfolio|portfolio(?: url)?) \(your application will not be considered without a portfolio link(?:ed)?[^)]*\)$/.test(l))return ['', 'portfolio']

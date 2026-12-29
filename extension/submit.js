@@ -3,6 +3,7 @@
 export function inspectSubmission(url,approved=null,reviewStep=false){
  if(location.href!==url)return {error:'Posting changed. Review on site.'}
  const manual={manual:true}
+ if(globalThis.__glideGate?.().blocked)return manual
  const shown=e=>e.checkVisibility({visibilityProperty:true,opacityProperty:true})&&e.getBoundingClientRect().width>0
  const frames=document.body?[...document.querySelectorAll('iframe')].filter(n=>shown(n)&&n.contentDocument?.location.origin===location.origin&&n.contentDocument.querySelector('form')):[]
  if(frames.length>1||frames.length&&document.querySelector('form'))return manual
