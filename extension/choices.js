@@ -60,7 +60,27 @@ export function variants(value,name,country){
  const alternatives=groupFor(name,key,country)||[]
  return alternatives.filter(v=>v!==value)
 }
-export function lookupOptions(value,name,p){
+// Only grouped calendar windows, never a guessed academic term. Use an
+// explicit term first. Without one, require a US school and an interior
+// month so term boundaries and winter's year remain unresolved.
+export function graduationWindows(value,p,label=''){
+ const supplied=/^(spring|summer|fall|autumn|winter) (20\d\d)$/i.exec(value)
+ const date=/^(20\d\d)-(0[1-9]|1[0-2])-\d\d$/.exec(value)
+ if(!date&&!supplied)return []
+ const year=supplied?.[2]||date[1]
+ const term=(supplied?.[1]||p.term||'').trim().toLowerCase()
+ const spring=['Spring/Summer '+year]
+ const fall=['Fall/Winter '+year,'Autumn/Winter '+year]
+ if(term)return ['spring','summer'].includes(term)?spring:['fall','autumn','winter'].includes(term)?fall:[]
+ if(!/graduation date|date of graduation/i.test(label)||/term|semester/i.test(label))return []
+ const schoolRegion=p.schoolState||p.schoolLocation?.split(',').at(-1)?.trim()
+ const us=p.schoolCountry?countryCode(p.schoolCountry)==='US':
+   countryCode(p.country)==='US'&&states.some(([code,state])=>schoolRegion===code||schoolRegion===state)
+ if(!us)return []
+ const month=Number(date[2])
+ return month>=4&&month<=8?spring:month===10||month===11?fall:[]
+}
+export function lookupOptions(value,name,p,label=''){
  const alternatives=variants(value,name,p.country)
  // Match the precision offered by an education selector. A date alone
  // cannot identify a school's graduation term or academic cohort.
@@ -74,6 +94,7 @@ export function lookupOptions(value,name,p){
      alternatives.push(...variants(value,'gradMonth'))
    }
  }
+ if(name==='gradDate')alternatives.push(...graduationWindows(value,p,label))
  if(name==='school'&&/^.{5,} University$/i.test(value))alternatives.push(value.replace(/ University$/i,''))
  if(name==='school'&&p.schoolLocation&&value===p.school)alternatives.push(value+', '+p.schoolLocation)
  if(name==='degree'){

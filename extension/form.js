@@ -409,6 +409,19 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    await delay(120)
    return !cancelled()&&multipleRegistered(e,f)
  }
+ // A calling code alone cannot distinguish countries on the same numbering
+ // plan. Require the selected country flag or a matching accessible country.
+ const matchesChip=(chip,f)=>{
+   if(matchesLookup(txt(chip),f))return true
+   if(f.kind!=='phoneCountry'||!/^\+\d{1,4}$/.test(tidy(txt(chip))))return false
+   const code=tidy(txt(chip))
+   const names=[f.value,...(f.alternatives||[])]
+   if(!names.some(n=>n.match(/\+\d+/)?.[0]===code))return false
+   const iso=names.includes('United States')?'us':names.includes('Canada')?'ca':''
+   if(iso&&chip.querySelector('.iti__flag.iti__'+iso+', [data-country-code="'+iso+'"]'))return true
+   return [chip,...chip.querySelectorAll('[aria-label],[title],[alt]')].some(n=>
+     ['aria-label','title','alt'].some(attr=>n.getAttribute(attr)&&matchesLookup(n.getAttribute(attr),f)))
+ }
  const committed=(e,f)=>{
    const chip=selected(e),hidden=model(e)
    if(e.getAttribute('aria-expanded')==='true'||e.getAttribute('aria-invalid')==='true')return false
@@ -416,7 +429,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const prior=cache.ids.get(identityKey(e,f.label))
    if(hidden&&(!hidden.value||prior&&prior!==hidden.value||!prior&&!chip&&cache.committed.get(e)!==hidden.value))return false
    if(hidden?.value)cache.models.set(hidden,hidden.value)
-   if(chip)return matchesLookup(txt(chip),f)
+   if(chip)return matchesChip(chip,f)
    if(hidden&&hidden.value)return matchesLookup(e.value,f)||!e.value&&(prior===hidden.value||cache.committed.get(e)===hidden.value)
    return matchesLookup(e.value,f)&&cache.committed.get(e)===e.value
  }
@@ -616,7 +629,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
              if(e.getAttribute('aria-expanded')==='true'||hidden&&!hidden.value)continue
              if(hidden&&optionID&&hidden.value!==optionID)break
              if(!chip&&!hidden&&(!(e.value!==query||option.getAttribute('aria-selected')==='true')||!matchesLookup(e.value,f)||choicesFor(e).some(o=>o.ownerDocument&&visible(o))))continue
-             if(chip&&!matchesLookup(txt(chip),f))break
+             if(chip&&!matchesChip(chip,f))break
              cache.committed.set(e,hidden?.value||e.value)
              break
            }
@@ -904,6 +917,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        changed.push(f.index);continue
      }
      let ok=e.value===f.value
+     if(f.kind==='phone'&&['tel','text'].includes(e.type)){
+       const digits=s=>/^\+?[\d ().-]+$/.test(s)?s.replace(/\D/g,''):''
+       const expected=digits(f.value)
+       ok=ok||expected.length>=7&&digits(e.value)===expected
+     }
      if(f.type==='radio')ok=group[f.choices.indexOf(f.value)]?.checked
      if(f.type==='checkbox')ok=e.checked&&f.value==='Yes'
      if(f.type==='file')ok=e.files?.[0]?.name===f.value

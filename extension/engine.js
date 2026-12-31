@@ -158,7 +158,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      const {name:kind,geo}=fieldInfo(input,profile)
      const row=f.ordinal?profile.education?.[f.ordinal-1]||{}:profile
      const location=geo||(chosen.locationScope?{country:chosen.regionCountry}:row)
-     const alternatives=['dropdown','lookup'].includes(f.type)?lookupOptions(chosen.value,f.part==='month'?'gradMonth':kind,location):[]
+     const alternatives=['dropdown','lookup'].includes(f.type)?lookupOptions(chosen.value,f.part==='month'?'gradMonth':kind,location,f.label):[]
      const equivalents=kind==='state'||kind==='degree'?variants(chosen.value||'',kind,location.country):[]
      return {...chosen,search:f.search,widget:f.widget,component:f.component,kind,part:f.part,alternatives,equivalents,required:f.required}
    }).filter(Boolean)

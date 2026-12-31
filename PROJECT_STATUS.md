@@ -1,5 +1,13 @@
 # Glide autofill checkpoint
 
+## 1.13.1 · Live retest, December 31, 2026
+
+- Authorized test on Sony Music Greenhouse 8965993002 with synthetic answers, external writes blocked. Temporary Chrome setup stalled once and the harness restarted after an extension reload timeout. The retries stayed on the same posting. Both temporary browser profiles and the test account were removed. No uploads, submissions or personal Chrome access.
+- First pass retained 13 of 14 attempted values, with Glide counting 11. Corrected verification of phone punctuation and the selected country indicator. The next run counted all 13. The remaining selector offered grouped dates. Added explicit term aliases and US school calendar windows for interior months only, leaving ambiguous dates for review.
+- Final popup reported 14/14 in about 22 seconds including test wait. Independent comparisons before and after Tab confirmed 6 valid text inputs and 8 closed selectors, including the US indicator and Spring/Summer 2028 for May 12, 2028. First run used six local batches with 760 input tokens, zero paid calls. Final retry added no model calls. Evidence under /private/tmp/glide-live-next.NVDUah/ includes before-blur.json, report3.json, contact3.png, education3.png and popup.png.
+- Limited to these browser values. No standalone state field, upload, email validation service, verification flow, server-side acceptance or final submission tested. Unknown or employer-specific answers remained blank. Post-fix checks in /private/tmp/glide-suite.KmXtFD passed 51 unit tests, browser control checks including changed digits and wrong or absent flags, 10 hybrid applications, 20 regression forms and 64+10 simulated batch jobs. No external batch requests or submissions. Compared all four changed runtime scripts byte-for-byte with the final test extension. Manifest version bumped afterward.
+- Next reload Glide Autofill 1.13.1 at chrome://extensions and refresh the dashboard before personal use. Further live testing requires fresh permission. Keep local per user request.
+
 ## 1.13.0 local checkpoint · December 31, 2026
 
 - React Select now opens the control and checks linked and newly mounted option lists before filtering. A retry can switch to keyboard selection or an alias. Glide still requires registration and checks after blur and rerender. Independent contact and school text fields go first. Location variants use the relevant address and education dates support month and year without guessing an academic term.

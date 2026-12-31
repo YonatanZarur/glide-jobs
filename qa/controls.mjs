@@ -70,6 +70,27 @@ try{
    console.log('PASS',kind)
  }
  await page.reload()
+ await page.reload()
+ await page.setContent('<form><div class=select__control><input role=combobox aria-label="Phone country" aria-expanded=false></div><input type=tel aria-label="Phone"></form>')
+ const phoneFields=(await run(inspectForm)).fields.map((f,index)=>{
+   const kind=index?'phone':'phoneCountry',value=index?'2025550147':'United States'
+   return {...f,index,kind,value,alternatives:lookupOptions(value,kind,{})}
+ })
+ assert.equal(phoneFields.length,2)
+ await page.evaluate(()=>{
+   document.querySelector('[role=combobox]').insertAdjacentHTML('beforebegin','<span class=select__single-value><i class="iti__flag iti__us"></i>+1</span>')
+   document.querySelector('input[type=tel]').value='(202) 555-0147'
+ })
+ const phoneCheck=async()=> (await run(inspectForm,phoneFields,null,{verify:true})).done
+ assert.deepEqual(await phoneCheck(),[0,1])
+ await page.evaluate(()=>document.querySelector('i').className='iti__flag iti__ca')
+ assert.deepEqual(await phoneCheck(),[1])
+ await page.evaluate(()=>{
+   document.querySelector('i').remove()
+   document.querySelector('input[type=tel]').value='(202) 555-0148'
+ })
+ assert.deepEqual(await phoneCheck(),[])
+ console.log('PASS formatted phone, country flag, ambiguous dial code and changed digit')
  for(const variant of ['browse','search','dead','foreign']){
    await page.reload()
    await page.setContent('<form><div><div class="select__control"><input role=combobox aria-label="Degree" aria-required=true aria-controls=old aria-expanded=false></div><input type=hidden name=degree></div><button>Submit</button></form>')

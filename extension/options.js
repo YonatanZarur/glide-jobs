@@ -1,3 +1,5 @@
+import {graduationWindows} from './choices.js'
+
 // Convert only explicit dates, grades and country codes to equivalent option labels.
 // Require one result. Never fall back to an arbitrary "Other" option.
 const months='january february march april may june july august september october november december'.split(' ')
@@ -52,7 +54,10 @@ export function equivalent(key,value,choices,p,label=''){
      if(closest<=2&&distances.filter(n=>n===closest).length===1)return choices[distances.indexOf(closest)]
      return ''
    }
-   return termChoice(value,p.term,choices)
+   const match=termChoice(value,p.term,choices)
+   if(match)return match
+   const windows=graduationWindows(value,p,label).map(s=>s.toLowerCase())
+   return unique(choices,c=>windows.includes(c.replace(/\s*\/\s*/g,'/')))
  }
  if(key==='gpa')return gradeChoice(value,p.scale,choices)
  const country=String(p.country||'').toLowerCase()
