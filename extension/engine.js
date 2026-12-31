@@ -94,8 +94,17 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
  const call=(path,data)=>{active();return api(app,path,{...data,expectedUser:email,forAutofill:true})}
  const methods=new Map()
  let context,attachments=[],trace=false,meta={}
+ // Values for a small set of nonsensitive menus stay in the extension
+ // document. Only redacted metadata goes to storage or JSON.
+ const live=(f,phase,selected='')=>{
+   if(!trace||!['state','country','school','major','degree','gradMonth'].includes(f.kind)||!globalThis.document)return
+   const info=fieldInfo(f,context.profile)
+   const expected=info.geo?.[f.kind]||context.profile[f.kind]||''
+   document.dispatchEvent(new CustomEvent('glide-preview',{detail:{run:meta.run,kind:f.kind,scope:f.locationScope||f.kind,
+     expected,normalized:f.value,selected,phase}}))
+ }
  const audit=(action,data={})=>trace&&logEvent({...meta,action,...data})
- const scan=async quick=>{
+ const scan=async (quick,queries)=>{
    if(!job&&!context)await run(tab,observeApplication,null)
    context??=await sharedRead(JSON.stringify([app.id,email]),()=>call('me',{}))
    const related=context.records.filter(r=>samePosting(r.url,url)||job&&samePosting(r.url,job.url))
@@ -105,7 +114,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      await run(tab,probe)
    }
    const start=Date.now()
-   const request=await run(tab,inspectForm,url,null,null,{quick,trace,all:!['links','required'].includes(context.profile.scope),channel})
+   const request=await run(tab,inspectForm,url,null,null,{quick,queries,trace,all:!['links','required'].includes(context.profile.scope),channel})
    if(trace){
      Object.assign(meta,{platform:request.debug.platform,section:sectionName(request.debug.section)})
      await audit('scan',{ms:Date.now()-start,count:request.fields.length,issues:request.issues.map(s=>/validation/i.test(s)?'validation':/dialog/i.test(s)?'dialog':'site check'),controls:request.debug.controls})
@@ -142,16 +151,21 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      if(!local)return local
      if(['dropdown','select-one','lookup'].includes(f.type)&&(!remote?.value&&!local.value||local.manual)){
        const known=resolve({...input,manual:false,choices:[]},profile,fresh.answers,result.record.id,result.record.company)
-       if(known?.value&&!known.manual)return {...(remote||local),operationFailed:true,manual:!f.choices.length||local.manual}
+       if(known?.value&&!known.manual)return {...(remote||local),kind:fieldInfo(input,profile).name,context:f.context,operationFailed:true,manual:!f.choices.length||local.manual}
      }
      if(local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
      const kind=fieldInfo(input,profile).name
-     const alternatives=f.type==='lookup'?lookupOptions(chosen.value,kind,f.ordinal?profile.education?.[f.ordinal-1]||{}:profile):[]
-     const equivalents=kind==='state'||kind==='degree'?variants(chosen.value||'',kind,profile.country):[]
-     return {...chosen,component:f.component,kind,part:f.part,alternatives,equivalents,required:f.required}
+     const row=f.ordinal?profile.education?.[f.ordinal-1]||{}:profile
+     const location=chosen.locationScope?{country:chosen.regionCountry}:row
+     const alternatives=['dropdown','lookup'].includes(f.type)?lookupOptions(chosen.value,kind,location):[]
+     const equivalents=kind==='state'||kind==='degree'?variants(chosen.value||'',kind,location.country):[]
+     return {...chosen,search:f.search,widget:f.widget,component:f.component,kind,part:f.part,alternatives,equivalents,required:f.required}
    }).filter(Boolean)
-   if(trace)await audit('match',{fields:result.plan.map(fieldLog)})
+   if(trace){
+     for(const f of result.plan)live(f,f.operationFailed?'NEEDS_USER_INPUT':f.value?'MATCHED':'PENDING')
+     await audit('match',{usage:result.usage,fields:result.plan.map(fieldLog)})
+   }
    result.links=Object.fromEntries(mappingKeys.filter(k=>typeof profile[k]==='string'&&profile[k]).map(k=>[k,profile[k]]))
    return result
  }
@@ -179,12 +193,18 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
        // Preserve the v1.9 strategy indicator for older clients.
        if(success)await store.set({['lookup:'+host+':'+kind]:used[index]}).catch(()=>{})
      }
+     if(trace)for(const f of fields){
+       const d=details?.[f.index]
+       live(f,confirmed.includes(f.index)?'VERIFIED':'FAILED',confirmed.includes(f.index)?d?.picked||f.value:'')
+       if(d)delete d.picked
+     }
      if(trace)await audit('verification',{ms:Date.now()-started,fields:fields.map(f=>({...fieldLog(f),...details?.[f.index],
        verified:confirmed.includes(f.index),reason:confirmed.includes(f.index)?undefined:done.includes(f.index)?'registration lost after rerender':details?.[f.index]?.reason||'control rejected interaction'}))})
      return confirmed
    }
    active()
    report(fields.some(f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type))?'WAITING_FOR_OPTIONS':'FILLING_FIELDS',fields)
+   if(trace)await audit('progress',{phase:'FILLING',fields:fields.map(fieldLog)})
    const started=Date.now()
    const {done,used={},details,interrupted}=await run(tab,inspectForm,url,fields,files,{channel,trace})
    if(trace)for(const d of Object.values(details||{}))if(d.available){
@@ -193,6 +213,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    }
    active()
    report('VERIFYING_FIELDS',fields.filter(f=>done.includes(f.index)))
+   if(trace)await audit('progress',{phase:'VERIFYING',fields:fields.map(fieldLog)})
    if(interrupted){
      await audit('dialog interrupted interaction')
      return Object.assign(await learn([]),{interrupted:true})
@@ -215,7 +236,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
    attachments=Array.isArray(attach)?attach:attach?['resume']:[]
    const identity=f=>[f.context,f.label,f.ordinal,f.part].filter(Boolean).join(' · ')
    const filled=[],attempted=new Map(),failures=new Map()
-   let request,result
+   let request,result,waits=0
    const priority=['country','state','city','address','address2','zip','school','degree','major','minor']
    const rank=f=>priority.includes(f.kind)?priority.indexOf(f.kind):priority.length
    const menu=f=>['lookup','dropdown','select-one','select-multiple'].includes(f.type)
@@ -223,19 +244,36 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      active()
      report('ANALYZING_PAGE',[])
      const quick=pass===0&&automaticFill
-     request=await scan(quick)
+     const queries=result?.plan.filter(f=>!f.manual&&f.type==='dropdown'&&!f.choices.length&&
+       ['state','school','country','degree','major','city'].includes(f.kind)&&f.value&&f.value.length<=120)
+       .map(({label,context,ordinal,value})=>({label,context,ordinal,value}))
+     request=await scan(quick,queries)
      if(request.resolvedDialog){await audit('dialog completed');continue}
      if(!request.fields.length&&!job&&!result&&!refresh&&!request.issues?.length)break
      result=await prepare(request)
-     const candidates=automatic(result.plan,attach).filter(f=>(attempted.get(identity(f))||0)<(f.document?1:2)).sort((a,b)=>rank(a)-rank(b))
+     const stage=(phase,fields)=>{if(trace&&fields.length)audit('progress',{phase,fields:fields.map(fieldLog)})}
+     stage('DETECTED',request.fields)
+     const blocked=f=>result.plan.some(n=>n!==f&&menu(n)&&n.context===f.context&&n.ordinal===f.ordinal&&
+       (n.kind==='country'&&['state','city'].includes(f.kind)||n.kind==='state'&&f.kind==='city'))
+     const waiting=result.plan.filter(f=>blocked(f)||f.type==='select-one'&&!f.choices.length)
+     stage('WAITING_FOR_DEPENDENCY',waiting)
+     stage('PENDING',result.plan.filter(f=>!f.value&&!waiting.includes(f)))
+     const candidates=automatic(result.plan,attach).filter(f=>!waiting.includes(f)&&(attempted.get(identity(f))||0)<(f.document?1:2)).sort((a,b)=>rank(a)-rank(b))
      // Rebuild the plan after each menu. Changes can invalidate every later control.
      const boundary=candidates.findIndex(menu)
      const ready=boundary<0?candidates:candidates.slice(0,boundary||1)
      const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||!['required','links'].includes(context.profile.scope))&&!f.choices.length&&!f.manual)
+     if(automaticFill&&!ready.length&&waits<7&&(waiting.some(f=>!blocked(f))||request.issues?.some(s=>s.includes('pending fields')))){
+       await new Promise(r=>setTimeout(r,Math.min(650,160+waits++*100)))
+       continue
+     }
+     if(!ready.length)stage('NEEDS_USER_INPUT',result.plan)
      if(!automaticFill||pass===48||!ready.length&&!needsMenus&&!(quick&&request.issues?.some(s=>s.includes('active dialog'))))break
      if(!ready.length)continue
      if(ready.some(f=>f.document))result=await prepare(request,{fill:true,documents:ready.map(f=>f.document).filter(Boolean)})
      const safe=ready.filter(f=>result.plan.some(n=>n.index===f.index&&n.value===f.value))
+     stage('MATCHED',safe)
+     stage('RETRYING',safe.filter(f=>attempted.has(identity(f))))
      const done=await fill(safe,result)
      if(done.interrupted)continue
      for(const f of ready){
@@ -256,7 +294,7 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
  async function answer(request,selected){
    context=null
    const answerOf=i=>i.f.value||(i.input?.multiple?[...i.input.selectedOptions].map(o=>o.value).join('\n'):i.input?.value.trim())
-   const answers=selected.filter(i=>i.input&&i.remember?.checked!==false).map(i=>({label:i.f.label,value:answerOf(i),correct:!!i.f.failed,local:i.local.checked,mapping:i.input.dataset?.mappingValue===answerOf(i)?i.input.dataset.mapping:undefined}))
+   const answers=selected.filter(i=>i.input&&i.remember?.checked!==false).map(i=>({index:i.f.index,label:i.f.label,value:answerOf(i),correct:!!i.f.failed,local:i.local.checked,mapping:i.input.dataset?.mappingValue===answerOf(i)?i.input.dataset.mapping:undefined}))
    const result=await prepare(request,{answers,fill:selected.some(i=>i.f.document),documents:selected.map(i=>i.f.document).filter(Boolean)})
    const approved=selected.flatMap(i=>{
      const actual=result.plan.find(a=>a.index===i.f.index)

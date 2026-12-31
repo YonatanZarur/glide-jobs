@@ -44,12 +44,12 @@ export async function verify({ctx,api,worker,errors,outgoing,listings}){
    const page=ctx.pages().find(p=>p.url().endsWith('/job/'+(i+1)))
    const answers=await page.locator('input').evaluateAll(nodes=>nodes.map(n=>n.value))
    for(const [j,key] of Object.keys(f).entries()){
-     if(!answers[j])continue
+     if(!answers[j]){if(key!=='blank')console.log('Missed',f[key]);continue}
      if(answers[j]===profile[key])correct++
      else wrong++
    }
  }
  const meanMs=await q.evaluate(()=>[...document.querySelectorAll('article')].reduce((n,a)=>n+Number(a.dataset.elapsed),0)/5)
  console.log({browser:true,correct,known:15,wrong,meanMs,external:[...outgoing],errors})
- if(wrong||outgoing.size||errors.length)throw Error('Unexpected action on unfamiliar form')
+ if(correct!==15||wrong||outgoing.size||errors.length)throw Error('Unexpected action on unfamiliar form')
 }

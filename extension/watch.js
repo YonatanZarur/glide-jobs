@@ -33,7 +33,7 @@ export function observeApplication(channel,learnBasics=false,adapters=[]){
    const scopes=credentials.map(n=>n.form||n.closest('[role=dialog],aside,section,[role=form]')||n.parentElement)
    const account=e=>scopes.some(box=>box?.contains(e))
    const controls=all(applicant).filter(e=>!assistant(e)&&!e.closest(excluded)&&!e.disabled&&
-     (visible(e)||e.type==='file'&&visible(e.parentElement)))
+     (visible(e)||e.matches('[role=combobox]')&&!!e.closest('.select__control,[class*="-control"]')?.querySelector('.select__single-value,[class*="-singleValue"]')?.checkVisibility()||e.type==='file'&&visible(e.parentElement)))
    const application=controls.filter(e=>!account(e))
    const optional=credentials.length&&application.length&&scopes.every((box,i)=>
      !credentials[i].closest('dialog[open],[aria-modal=true]')&&box?.tagName!=='BODY'&&

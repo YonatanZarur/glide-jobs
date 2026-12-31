@@ -1,5 +1,14 @@
 # Glide autofill checkpoint
 
+## 1.12.0 local checkpoint · December 31, 2026
+
+- Baseline 37d4de5 on `glide/local-semantic-batch`. Keep work local per the latest user request. No push or remote update.
+- The local dashboard returned HTTP 200 and served the new school state field. The user's Chrome has not been opened or reloaded.
+- Previous tests missed controlled dropdowns. The scanner treated nonempty sentinel values as complete, lost controls across replacement, and used home jurisdiction for different records. A typed query and visible label could survive without a valid form value.
+- Dropdown handling now checks associated choices, selected labels, registered values, blur, validation and rerenders. Duplicate labels retain section and record identity. Explicit residence and university prompts override generic context. Ambiguous work preferences wait for a decision.
+- Deterministic rules run first. The local quantized Xenova/all-MiniLM-L6-v2 encoder ranks unfamiliar questions in batches. The server validates candidates against saved evidence, context and available choices. Sponsorship requires confirmed answers and retains country and timing. See README for local configuration and diagnostics.
+- Diagnostic menu previews are local to the open extension view. Exported events omit these values. ISO subdivision data regenerates with `node scripts/regions.mjs`.
+
 ## Completed features
 - Preserved profiles, answer library, queued jobs, duplicate protections, login gates, review and explicit submission approval.
 - Local matching supports region codes, degree levels, universities with a confirmed campus location, and additional contact and academic wording. Specific degrees outrank generic levels. MiniLM handles eligible unfamiliar questions.
@@ -8,27 +17,23 @@
 - A reloaded extension reconnects to an already-open dashboard. Single-tab mode follows delayed and appended sections. The queue checks review headings, action attributes and validation before navigating.
 - Diagnostics supports local recording, JSON export, clear history and a one-click field report in the popup or queue. Storage is bounded to 300 events and approximately 1.5 million serialized characters. Unknown text and most option labels are masked. Reports omit typed values, URLs, document contents and credentials.
 
-## Current implementation
-- Branch `glide/local-semantic-batch` based on `0ae433b`. Unpacked extension 1.11.0, no bundle step. Personal Chrome last observed at 1.10.0. It has not been opened or reloaded under the temporary test authorization.
-- Current authorization covers automated temporary Chrome for Testing profiles with local jobs.test and other.test fixtures only. No personal Chrome, desktop control, monitoring or real submissions.
+## Testing results and evidence
 
-## Known limitations
-- Public Greenhouse, Lever and Ashby forms were inspected read-only. The public Workday sample returned HTTP 429. No original failing authenticated site was replayed. Real employer compatibility is unverified.
-- Cross-origin frames, inaccessible components, unsupported calendars, ambiguous choices and site decisions can require manual completion. Debug reports intentionally trade label detail for privacy.
-- Large synthetic runs intermittently timed out during review correction or batch restoration. They passed on rerun with unchanged timeouts. Continuous DOM churn was separately reproduced and fixed. It has not been established as the cause of every prior timeout.
+- All ten groups finished successfully in `/private/tmp/glide-suite.fweLx5` before resuming. The 28 platform replicas retained 286 of 286 expected values over four transitions each. The 64-job batch and 10-job follow-up passed including restart and cancellation in 41.9 seconds. No external requests or submissions in that batch.
+- Hybrid fixtures improved from 2/10 at baseline through 8/10 and 9/10 to 10/10. Tests include React Select, Material UI, Angular, Vue, dependent country and state menus, a replaced search control, multiple skills and a blank hidden value. Retests used FormData and native validity.
+- `/private/tmp/glide-resume.Asmfiw` confirms controls and 15/15 supported unfamiliar answers, zero incorrect answers and five intentional blanks. Rules alone matched 11. Cached repeat added zero embeddings.
+- `/private/tmp/glide-locations.ykVNap` confirms 49/49 tests, 20 regression forms with 46 fields and eight transitions, 10/10 edge jobs and 10/10 hybrid jobs after the final location change. A later update to job 6 retained all three prior selections, set CO and MA, and held the two-location preference for input. Evidence includes DOM, screenshots and trace in the temporary directory named in the first line of the hybrid log.
+- Nine of ten hybrid jobs needed zero model runs. The cold job used five local inference batches and 632 unpadded input tokens including prototypes. No paid API calls or billable tokens. No real applications submitted.
+- Public Firefox inspection and disconnected synthetic replay in `/private/tmp/glide-replay112d.log` retained 19/19 basic fields across Lever, Greenhouse and Ashby. No live form received answers. Static replay cannot verify employer-side registration.
 
-## Testing evidence
-- Level 4, dashboard through extension to synthetic forms. The original 10-job diagnostic batch improved from 4/10 to 8/10 to 10/10. The new edge batch improved from 5/10 to 10/10. Both check form values and queue status. A late hidden value reset invalidates review, and continuous page mutations no longer suppress validation.
-- Native reload in a temporary test profile reproduced a disconnected dashboard on 1.10.0. On 1.11.0 the open dashboard launched the queue and passed all 10 edge jobs after reload.
-- A visible isolated run on the unmodified 1.11.0 directory passed the original 10 fixtures before the later edge and watcher refinements. Automated regressions use temporary copies with only mock hosts granted. The diagnostic and edge suites retain the original JavaScript. Older suites also substitute the isolated server port.
-- Level 3 direct component tests include delayed and appended steps, keyboard-only menus, virtualized lists, mismatched IDs, cancellation and conflicting navigation labels. A newly appended section at 5.3 seconds failed before and passed after the watcher change.
-- Level 2 includes 43 tests. The frozen question set has 15 known answers and 5 intentional blanks. Rules alone matched 10, local inference raised this to 15. The second classification pass added zero embeddings. The browser report showed a school match at 0.80059 and cached reuse. No paid AI calls.
+## Known limitations and unfinished work
 
-## Unfinished work and next steps
-1. After updating locally, reload Glide Autofill in Chrome Extensions. Check the version in Diagnostics. Keep the signed-in dashboard open.
-2. For a remaining employer-specific failure enable Debug Mode before filling, choose More → Report Failed Field in the queue or use the extension popup, click the affected control within 30 seconds and export the JSON. Review before sharing. Reproduce that structure offline before changing the handler.
-3. For future authorized tests use Node 24 with native ONNX support. Run `node --test`, `node qa/semantic.mjs`, `node qa/controls.mjs`, then `node qa/batch.mjs` separately with no flag, `--regression`, `--platforms`, `--unfamiliar`, `--diagnose` and `--edges --reload`. Inspect queue evidence on any timeout. Never submit real applications during testing.
+- The Workday and SmartRecruiters public samples exposed zero form controls. The sampled iCIMS hostname did not resolve. Signed-in workflows including the original ADP application remain unverified. Cross-origin or closed controls, ambiguous options, login, verification and final review may need intervention.
+- The optional second encoder was not configured. Model scores are similarity measures. Inference requires corroboration for midrange results. A missing model leaves deterministic rules available.
+- Earlier stress runs had intermittent browser timing failures. Mock navigation waits were extended. Active session recovery and full reruns passed. Temporary evidence paths can disappear on cleanup.
 
-## Final run
-All nine groups passed in one run with unchanged assertions and timeouts. Temporary logs are in `/private/tmp/glide-final.h6Ukac`. The 28 synthetic platform workflows verified 286/286 expected values and four transitions per form. The separate 20-form suite verified 46 fields and eight transitions. The 64-job batch and 10-job follow-up completed in 40 seconds including restart, with zero external requests or submissions. Both 10-job diagnostic and edge batches passed, including native reload, field report export, redaction checks and validation recovery. The unfamiliar-question browser run filled 15/15 known answers with no wrong fills. Paid calls, billable tokens and estimated API cost per application were all zero. No real application was submitted.
-The local server was restarted and returned HTTP 200 at http://127.0.0.1:4317/. Sign-in sessions were reset. The extension still needs a user-side reload in personal Chrome.
+## Exact next steps
+
+1. Reload Glide Autofill at `chrome://extensions` in the user's Chrome, confirm 1.12.0 in Diagnostics and refresh the signed-in local dashboard. Personal Chrome remains outside the automated test scope.
+2. For a remaining employer failure, enable Debug Mode before filling. Choose More → Report Failed Field, click the control and inspect the redacted export. Reproduce that structure in an isolated fixture before changing the handler.
+3. Run Node 24 with native ONNX support. Run `node --test`, `node qa/semantic.mjs`, `node qa/controls.mjs`, then `node qa/batch.mjs` with no flags and separately with `--hybrid`, `--regression`, `--platforms`, `--unfamiliar`, `--diagnose` and `--edges --reload`. Restrict automated Chrome profiles to the mock hosts. Never submit real applications during testing.

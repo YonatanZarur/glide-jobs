@@ -158,7 +158,7 @@ async function launch(item,app,email,attach,restore=false){
    }
    if(!nav.signature){
      if(kind==='next'&&!nav.final){
-       const advice=nav.actions&&await api(app,'describe',{expectedUser:email,section:state.section,actions:nav.actions}).catch(()=>null)
+       const advice=nav.actions&&await api(app,'describe',{id:job.id,expectedUser:email,section:state.section,actions:nav.actions}).catch(()=>null)
        if(active())set('Needs Information','No clear next or final action. '+(advice?.hint||'Choose the next step on site.'))
        return true
      }

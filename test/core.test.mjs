@@ -111,6 +111,11 @@ test('encrypted accounts, sessions, answer reuse, alerts, duplicate lock and del
  assert.equal(other.plan[3].value,'Global answer')
  assert.equal((await b('me')).answers.length,0)
  await b('job',{expectedUser:credentials.email,url,kind:'applied'},409)
+ const region=context=>({label:'State',context,type:'text',required:true})
+ const sections={...request,fields:[region('Home'),region('Education')]}
+ const consent=await a('prepare',{...sections,answers:[{index:1,label:'State',value:'Massachusetts'}]})
+ assert.deepEqual(consent.plan.map(f=>f.value),['','Massachusetts'])
+ assert.deepEqual((await a('prepare',sections)).plan.map(f=>f.value),['','Massachusetts'])
  await a('job',{url,kind:'applied'})
  await a('prepare',{...request,url:'https://example.com/job/22/'},409)
  await a('logout')

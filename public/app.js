@@ -431,7 +431,9 @@ function ready(r,plan=[]){
 const labels={saved:'Saved',draft:'In progress',applied:'Applied'}
 function usageLine(u={}){
  const cost=u.missing||u.unpriced?'cost unavailable':'$'+(u.cost||0).toFixed(6)+' estimated'
- return 'AI · '+(u.calls||0)+' calls · '+(u.input||0)+' in / '+(u.output||0)+' out tokens · '+cost+(u.missing?' · incomplete usage':'')
+ const local='Local AI · '+(u.localCalls||0)+' runs · '+(u.localInput||0)+' input tokens · $0 API cost'
+ if(!u.calls)return local
+ return local+' · API · '+(u.calls||0)+' calls · '+(u.input||0)+' in / '+(u.output||0)+' out tokens · '+cost+(u.missing?' · incomplete usage':'')
 }
 function recordCard(r){
  const applied=r.kind==='applied'

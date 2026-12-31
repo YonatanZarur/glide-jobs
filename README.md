@@ -38,11 +38,11 @@ On macOS you can also run `zsh "Start Glide.command"`. Keep the server running a
 5. **Review before sending.** Starting a batch never authorizes submission. On compatible final forms, check each reviewed application, choose **Submit reviewed applications** and confirm the list. Otherwise submit directly on site. Check uncertain receipts with the employer. Removing a job also removes its job-specific answers and returns an available listing to search.
 6. After restarting, choose **My jobs → Reopen last batch**. This reopens available roles in review mode without new automatic attachments or site learning. Missing tabs may reopen at the posting. Verify previous steps and files on site.
 
-For a clearly US-specific work visa question, Glide can use an explicit US citizenship answer to supply No when sponsorship details are blank and consistent. A generic question needs a clear US work location in the listing. Your home address alone does not establish the country of work. Review eligibility answers before sending.
+Glide requires a confirmed answer for sponsorship. Citizenship alone cannot establish an answer. A saved No covering both now and the future can answer either time period. A combined Yes needs clarification for a narrower question. A generic question needs a clear US work location in the listing. Your home address alone does not establish the country of work. Review eligibility answers before sending.
 
 **Shared questions** groups matching, reusable requests in the queue. Expand the company list before saving. Saved answers remain editable in My profile. The separate **Local interaction history** in the queue tracks component strategies and outcomes. Forget a strategy there or clear the history. A remembered strategy cannot approve an answer or submit a form.
 
-Under **Suggested**, expand a match score to see which signals contributed and any requirements to check. Scores are ranking hints. Edit preferred roles, industries, title penalties and job history settings in My profile. For Best match, Glide reads up to six pages of a text-based résumé in a local worker. Image-only and unreadable files contribute no text. Extracted text stays in session memory and is used for keyword overlap only.
+Under **Suggested**, expand a match score to see which signals contributed and any requirements to check. Scores are ranking hints. Edit preferred roles, industries, title penalties and job history settings in My profile. For Best match, Glide reads up to six pages of a text-based résumé in a local worker. Image-only and unreadable files contribute no text. Extracted text stays in session memory. Autofill can also check for an explicit statement of a completed software engineering internship.
 
 ## Scope and limitations
 
@@ -65,6 +65,13 @@ Use My profile to edit or remove data, replace a résumé, delete saved answers 
 
 Glide checks form context, rules, confirmed mappings, aliases and spelling locally. For unresolved eligible labels, the local server can compare embeddings against example questions with quantized all-MiniLM-L6-v2 via ONNX Runtime. The model identifies a possible profile field. Only saved data and explicit user input supply answers. In-memory caches are bounded and cleared on server restart. Missing model files leave rule-based matching available. The former external matcher is disabled. Older records may retain historical usage counts.
 
+The server uses the local model installed by `npm run model`. No API key is needed. Set optional environment variables before starting Glide.
+
+- `GLIDE_AI=off` disables local inference. `GLIDE_MODEL_DIR` overrides `.data/minilm`. A compatible directory contains `tokenizer.json`, `tokenizer_config.json` and `onnx/model_quantized.onnx`. `GLIDE_SECOND_MODEL_DIR` enables an optional compatible encoder for ambiguous cases.
+- `GLIDE_VERIFY_THRESHOLD` defaults to 0.80. `GLIDE_AUTO_THRESHOLD` defaults to 0.95. Scores are similarity measures. In the middle band Glide requires corroborating wording, a relevant section or a unique exact choice. A match still requires a saved fact and an allowed option.
+- Local runs count inference batches. Tokens count unpadded inputs, including example questions when the cache is cold. These carry no API fee.
+- In the queue or extension popup, open **Diagnostics**, enable **Debug Mode** and run a fill. Expand **Show live menu answers on this device** to compare answers with the selected options. Live values stay in the open view. **Export Debug Report** saves redacted events. Inspect the export before sharing.
+
 After updating the code, restart the server, reload the unpacked extension at `chrome://extensions` and refresh the Glide dashboard. For isolated testing, install the dependencies above and run the following commands. The tests launch a separate local server on a temporary port. Browser tests use temporary accounts and mock employer sites. They require OpenSSL and Playwright Chromium.
 
 ```sh
@@ -74,9 +81,11 @@ npm run e2e
 npm run regression
 npm run platforms
 node qa/semantic.mjs
+node qa/batch.mjs --hybrid
+node qa/batch.mjs --edges --reload
 node qa/browser.mjs
 GLIDE_AUTO=1 node qa/browser.mjs
 GLIDE_CHECK_PERMISSIONS=1 node qa/browser.mjs
 ```
 
-The separate `node qa/public.mjs` smoke check reads public forms in a clean browser. It does not fill or submit them. See [PROGRESS.md](PROGRESS.md) for test scope and limitations.
+The separate `node qa/public.mjs` check requires Playwright Firefox. It reads public pages and replays synthetic contact values in isolated copies with employer scripts and external requests blocked. Live forms receive no answers. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for evidence and limitations.

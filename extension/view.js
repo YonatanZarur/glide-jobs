@@ -11,7 +11,7 @@ export function summary(root,fields){
  add(details,'summary','Review '+fields.length+' filled answers')
  for(const f of fields){
    add(details,'strong',f.part?f.label+' ('+f.part+')':f.label)
-   add(details,'p',f.value+(f.source==='US citizenship'?' · Based on saved US citizenship':''))
+   add(details,'p',f.value)
  }
 }
 export function review(form,flow,{request,result,filled},refresh,saving=()=>{},learned=()=>{}){
@@ -21,6 +21,7 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
  const cardHelp='Open the résumé picker and choose Your Desktop. Glide will check the upload field.'
  if(!result){add(form,'p','No empty accessible fields. Check the current step or open the application directly.');return}
  const {plan,record}=result
+ if(record?.usage)add(form,'small','Local AI · '+(record.usage.localCalls||0)+' runs · '+(record.usage.localInput||0)+' input tokens · $0 API cost')
  if(request.issues?.length)add(form,'p',request.issues.join(' · '))
  if(!plan.length)return
  const inputs=[]
@@ -40,6 +41,7 @@ export function review(form,flow,{request,result,filled},refresh,saving=()=>{},l
    if(f.manual||(['select-one','dropdown','radio'].includes(f.type)&&!f.choices.length)){add(row,'p','Complete this on the site.');continue}
    if(f.value&&!f.failed){add(row,'small',' · '+f.source);add(row,'p',f.value);inputs.push({f,check});continue}
    if(f.failed)add(row,'p','The site did not accept '+f.value+'. Correct it here or choose the option on site.')
+   if(!f.value&&!f.operationFailed)add(row,'small',f.prediction?.model==='unavailable'?'Local model unavailable. Please confirm this answer.':'No unique, confirmed match. Choose or enter your answer.')
    if(f.suggestion&&f.choices.includes(f.suggestion))add(row,'small','Possible match from local model · '+f.suggestion+'. Choose only if correct.')
    const input=add(row,f.choices.length?'select':'textarea')
    input.setAttribute('aria-label',f.label)

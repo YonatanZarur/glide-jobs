@@ -97,7 +97,7 @@ test('searchable Workday input selects only the exact visible suggestion',async 
  input.getAttribute=k=>k==='aria-controls'?'options':k==='aria-expanded'?'false':null
  input.focus=()=>{}
  const values=[]
- const options=['Computer Engineering','Mechanical Engineering'].map(innerText=>Object.assign(new Input(''),{innerText,click:()=>values.push(innerText)}))
+ const options=['Computer Engineering','Mechanical Engineering'].map(innerText=>Object.assign(new Input(''),{innerText,click(){values.push(innerText);this.getAttribute=k=>k==='aria-selected'?'true':null}}))
  document.getElementById=()=>({querySelectorAll:()=>input.value?options:[]})
  const field=inspectForm(url).fields[0]
  assert.equal(field.type,'lookup')

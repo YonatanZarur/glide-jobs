@@ -1,3 +1,5 @@
+import {metered,currentUsage} from './usage.mjs'
+import {contextual} from './reason.mjs'
 import {describe,suggestChoice} from './advice.mjs'
 import {resumeText,semanticShortlist} from './recommend.mjs'
 import {extraFields,documents,mappingKeys,repeats} from './extension/profile.js'
@@ -57,14 +59,18 @@ function saveProfile(state,b){
   if(b.customLabel&&b.customValue)saveAnswers(state,[{label:b.customLabel,value:b.customValue}])
   state.profile=p
 }
-function saveAnswers(state,items,scope=''){
+function saveAnswers(state,items,scope='',allowed=[]){
   for(const a of items){
     const label=str(a.label,1000),value=str(a.value,12000)
     if(!label||!value)fail('Enter both a question and an answer.')
-    const idScope=a.local||specific(label)?scope:''
+    const recordKey=allowed.find(f=>f.index===a.index&&f.label===label)?.recordKey||''
+    const location=jobs.get(scope)?.location
+    const info=fieldInfo({label,jobLocation:location},state.profile)
+    const intent=info.permit?'US:'+info.permit:bankKey(label)
+    const idScope=recordKey||a.local||!info.permit&&specific(label)?scope:''
     if(!scope&&specific(label)&&!state.answers.some(x=>x.uid===a.uid&&x.scope))fail('Save employer-specific answers from the job review screen.')
-    const old=state.answers.find(x=>a.uid?x.uid===a.uid:clean(x.label)===clean(label)&&x.scope===idScope)
-    const item={label,value,correct:a.correct===true||old?.correct||undefined,mapping:mappingKeys.includes(a.mapping)&&state.profile[a.mapping]===value?a.mapping:undefined,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
+    const old=state.answers.find(x=>a.uid?x.uid===a.uid:clean(x.label)===clean(label)&&x.scope===idScope&&(x.recordKey||'')===recordKey)
+    const item={label,value,recordKey:recordKey||old?.recordKey,intent,correct:a.correct===true||old?.correct||undefined,mapping:mappingKeys.includes(a.mapping)&&state.profile[a.mapping]===value?a.mapping:undefined,scope:old?.scope??idScope,uid:old?.uid||randomUUID()}
     if(old)Object.assign(old,item)
     else state.answers.push(item)
   }
@@ -140,13 +146,21 @@ function handle(state,action,b){
       if(!state.profile.first)fail('Finish setting up your profile in Glide.')
       const r=remember(state,b,'draft')
       if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
-      const fields=b.fields.map((f,index)=>({index,jobLocation:jobs.get(r.id)?.location||'',label:str(f.label,1000),prediction:b.predictions?.[index],ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
+      const fields=b.fields.map((f,index)=>({index,jobLocation:jobs.get(r.id)?.location||'',label:str(f.label,1000),prediction:b.predictions?.[index],resumeEvidence:b.resumeProof?.has(index),ordinal:Number.isInteger(f.ordinal)?f.ordinal:0,hint:str(f.hint),attributes:str(f.attributes),type:str(f.type),required:!!f.required,manual:!!f.manual,part:['day','month','year'].includes(f.part)?f.part:undefined,format:str(f.format,50),context:str(f.context,150),choices:Array.isArray(f.choices)?f.choices.slice(0,1000).map(c=>str(c)):[]}))
       const select=()=>fields.map(f=>resolve(f,{scope:"known",...state.profile},state.answers,r.id,r.company)).filter(Boolean)
       if(b.answers?.length){
         const allowed=select().filter(f=>!f.manual&&!f.document&&(!f.value||b.answers.some(a=>a.label===f.label&&a.correct)))
-        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(!f.choices.length||f.choices.includes(a.value)||f.type==='select-multiple'&&a.value.split('\n').every(s=>f.choices.includes(s))))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id)
+        saveAnswers(state,b.answers.filter(a=>allowed.some(f=>f.label===a.label&&(a.index===undefined?!f.recordKey:a.index===f.index)&&(!f.choices.length||f.choices.includes(a.value)||f.type==='select-multiple'&&a.value.split('\n').every(s=>f.choices.includes(s))))).map(a=>({...a,local:a.local||allowed.some(f=>f.label===a.label&&f.localOnly),uid:undefined})),r.id,allowed)
       }
       const plan=select()
+      for(const f of plan){
+        const d=f.prediction?.decision
+        if(!d)continue
+        if(d.question!==f.label||d.normalized_answer!==f.value||d.field_type!==f.type||d.context!==f.context||
+           d.selected_option!==null&&!f.choices.includes(d.selected_option)){
+          f.value='';f.source='Needs your answer';delete f.prediction
+        }else f.source='Local model · '+d.profile_source
+      }
       r.missing=plan.filter(f=>!f.value&&(f.required||state.profile.scope==='all')).map(f=>f.label||'Unlabeled field')
       const files={}
       if(b.fill)for(const f of plan)if(f.document&&f.value&&b.documents?.includes(f.document))files[f.document]=state.profile[f.document]
@@ -154,6 +168,24 @@ function handle(state,action,b){
     }
     default:fail('Unknown action.',404)
   }
+}
+// Work on a fresh encrypted snapshot after asynchronous inference so two
+// application tabs cannot overwrite one another's answers or progress.
+function recordUsage(session,id,record){
+  const u=currentUsage()
+  if(!u.calls&&!u.hits)return u
+  const snapshot=vault.read(session)
+  const job=snapshot.records.find(r=>r.id===id)
+  if(job){
+    job.usage??={}
+    for(const [key,n] of Object.entries(u)){
+      const field='local'+key[0].toUpperCase()+key.slice(1)
+      job.usage[field]=(job.usage[field]||0)+n
+    }
+    if(record)record.usage=job.usage
+    vault.save(session,snapshot)
+  }
+  return u
 }
 async function api(req,res,action){
   if(req.method!=='POST'||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')fail('Forbidden',403)
@@ -208,20 +240,32 @@ async function api(req,res,action){
   if(action==='delete'){vault.delete(session);cookie('');return {}}
   if(action==='describe'){
     const actions=Array.isArray(b.actions)?b.actions.slice(0,3).map(v=>str(v,80)):[]
-    return {hint:await describe(str(b.section,100),actions)}
+    const hint=await describe(str(b.section,100),actions)
+    if(vault.session(token)!==session)fail('Sign in again.',401)
+    return {hint,usage:recordUsage(session,b.id)}
   }
   if(action==='match')fail('External matching is disabled.',409)
   if(action==='prepare'){
     if(!Array.isArray(b.fields)||b.fields.length>300)fail('Unsupported form size.')
     const confirmed=new Set(state.answers.map(a=>clean(a.label)))
-    b.predictions=[]
-    for(const input of b.fields){
-      const f={...input,label:str(input.label,1000),prediction:undefined}
+    b.resumeProof=new Set()
+    const priorResume=state.profile.resume?.data
+    const location=jobs.get(identity(link(b.url)))?.location
+    b.predictions=await Promise.all(b.fields.map(async(input,index)=>{
+      const f={...input,label:str(input.label,1000),prediction:undefined,jobLocation:location,resumeEvidence:false}
+      if(fieldInfo(f,state.profile).name==='softwareInternship'&&priorResume){
+        const text=await resumeText(session,state.profile.resume)
+        if(/(?:^|[.!?]\s+|•\s*)completed (?:a )?software engineering internship\b/i.test(text)&&!/(?:not |never |no )completed/i.test(text))b.resumeProof.add(index)
+      }
       const predict=!confirmed.has(clean(f.label))&&(f.required||!state.profile.scope||['all','known'].includes(state.profile.scope))&&!['file','input_file'].includes(f.type)
-      b.predictions.push(predict?await interpret(f,true):null)
-    }
+      if(!predict)return null
+      const prediction=await interpret(f,true)
+      return contextual(f,{scope:'known',...state.profile},prediction)
+    }))
+
     if(vault.session(token)!==session)fail('Sign in again.',401)
     if(b.predictions.length)state=vault.read(session)
+    if(state.profile.resume?.data!==priorResume)b.resumeProof.clear()
   }
   if(action==='lookup'){
     const url=link(b.url),id=identity(url),j=jobs.get(id),record=state.records.find(r=>r.id===id)
@@ -240,6 +284,9 @@ async function api(req,res,action){
       if(suggestion)f.suggestion=suggestion
     }
     if(vault.session(token)!==session)fail('Sign in again.',401)
+  }
+  if(action==='prepare'){
+    result.usage=recordUsage(session,result.record.id,result.record)
   }
   return result||current(state)
 }
@@ -263,7 +310,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(!req.url.startsWith('/api/'))fail('Not found',404)
     res.setHeader('Content-Type','application/json')
-    const data=JSON.stringify(await api(req,res,req.url.slice(5)))
+    const data=JSON.stringify(await metered(()=>api(req,res,req.url.slice(5))))
     res.end(data)
   }catch(e){
     res.statusCode=e.status||500

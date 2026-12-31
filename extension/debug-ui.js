@@ -34,3 +34,48 @@ if(location.pathname.endsWith('popup.html')){
  }
  root.append('Click Report, then click the failed field within 30 seconds. Esc cancels.')
 }
+
+// Live menu values never leave this popup or queue document.
+const live=document.createElement('details'),list=document.createElement('div')
+const title=document.createElement('summary'),preview=document.createElement('div')
+title.textContent='Show live menu answers on this device'
+live.append(title,preview)
+root.append(live,list)
+list.style.cssText='max-height:330px;overflow:auto;overflow-wrap:anywhere'
+const rows=new Map()
+function reset(){rows.clear();preview.replaceChildren();live.open=false}
+document.addEventListener('glide-preview',({detail:f})=>{
+ if(!toggle.checked)return
+ const id=[f.run,f.scope,f.kind].join(' · ')
+ if(!rows.has(id)){
+   const row=document.createElement('p')
+   rows.set(id,row);preview.prepend(row)
+   if(rows.size>40){preview.lastChild.remove();rows.delete(rows.keys().next().value)}
+ }
+ rows.get(id).textContent=id+' · '+f.phase+' · Expected '+(f.expected||'—')+' · Matched '+(f.normalized||'—')+' · Verified selection '+(f.selected||'—')
+})
+function render(events=[]){
+ live.hidden=list.hidden=!toggle.checked
+ if(!toggle.checked||!events.length){reset();list.replaceChildren();return}
+ if(!root.open)return
+ const fragment=document.createDocumentFragment()
+ for(const event of events.slice(-50).reverse()){
+   for(const f of event.fields||[]){
+     const row=document.createElement('p')
+     const phase=event.phase||(event.action==='verification'?f.verified?'VERIFIED':'FAILED':event.action)
+     const path=f.actions?.map(a=>a.action).join(' → ')
+     row.textContent=[event.run,phase,f.label,f.scope||f.section,f.widget||f.type,f.method,
+       f.optionCount+' options',path,f.reason||f.intervention,'AI '+f.localModel,
+       f.retries!=null&&f.retries+' retries',event.usage&&event.usage.calls+' runs / '+event.usage.input+' tokens'].filter(Boolean).join(' · ')
+     fragment.append(row)
+   }
+ }
+ list.replaceChildren(fragment)
+}
+const refresh=async()=>render((await chrome.storage.local.get('events')).events)
+root.addEventListener('toggle',refresh)
+chrome.storage.onChanged.addListener(changes=>{
+ if(changes.glideDebug)refresh()
+ else if(changes.events)render(changes.events.newValue)
+})
+await refresh()

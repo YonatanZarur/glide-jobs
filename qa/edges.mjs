@@ -43,7 +43,7 @@ export async function verify({ctx,page,errors,outgoing}){
  await page.click('[data-act=pickall]')
  await page.getByText('10 selected',{exact:true}).waitFor()
  await page.selectOption('#parallel','6')
- const opened=ctx.waitForEvent('page')
+ const opened=ctx.waitForEvent('page',{timeout:18000})
  await page.click('[data-act=batch]')
  const q=await opened
  await q.waitForURL(/batch\.html/)

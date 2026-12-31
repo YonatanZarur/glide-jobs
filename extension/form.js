@@ -34,7 +34,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const controls='input:not([type=hidden]),select,textarea,[role=combobox],[role=listbox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget],[role=group][aria-label] button,[role=group][aria-labelledby] button'
  const custom=e=>e.tagName!=='SELECT'&&(territory(e)||e.matches?.('[role=combobox],[role=listbox],button[aria-haspopup=listbox],button[data-automation-id=selectWidget]'))
  const tidy=s=>s.replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim()
- const placeholder=s=>/^(?:[\p{Pd}− ]*)(?:please )?(?:select|specify|choose)(?: (?:one|an option|a value|an item|a country|a state|a school|a university|an answer|an option below))?[. …\p{Pd}−]*$/iu.test(tidy(s))
+ const placeholder=s=>/^(?:[\p{Pd}− ]*)(?:please )?(?:select|specify|choose)(?: (?:one|an option|a value|an item|an answer|an option below|(?:(?:your|a|an) )?(?:state(?:\s*(?:\/|or)\s*province)?|region|country|province|city|school|degree|major|university|institution)))?[. …\p{Pd}−]*$/iu.test(tidy(s))
  const star=/[*＊✱✳\uf069]|\(required\)/i
  const marked=n=>{
    if(!n)return false
@@ -279,17 +279,25 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    return {options,labels:[...labels],close}
  }
- const openChoices=async (e,target,f)=>{
+ const openChoices=async (e,target,f,query)=>{
+   let searched=false
    const lists=()=>roots.flatMap(root=>[...root.querySelectorAll('[role=listbox],ul.k-list')]).filter(visible)
    const before=new Set(lists())
+   e.scrollIntoView?.({block:'nearest'})
    const opened=e.getAttribute('aria-expanded')==='true'
    const trigger=adp?e.querySelector('.k-dropdown-wrap,.k-select,.k-input')||e:e
    const toggle=()=>{if(!unsafe(trigger))trigger.click()}
    if(!opened){
      if(f)track(f,'open')
-     toggle()
+     if(e.matches?.('.MuiSelect-select')&&!unsafe(trigger))fire(trigger,'mousedown')
+     else toggle()
    }
    const close=()=>{
+     if(!opened&&e.matches?.('.MuiSelect-select,mat-select')&&e.getAttribute('aria-expanded')==='true'){
+       const panel=menu(e)
+       ;(panel||e).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+       return
+     }
      if(!opened&&e.isConnected&&(e.getAttribute('aria-expanded')==='true'||lists().some(n=>!before.has(n))))toggle()
    }
    for(let i=0,end=Date.now()+7000;Date.now()<end&&!cancelled()&&e.isConnected;i++){
@@ -302,6 +310,20 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      }
      await wake(e.ownerDocument,100)
      if(loading(menu(e)))continue
+     // A trigger can own a separate search field in a portal. Never type into
+     // an unrelated page search, or overwrite an existing query.
+     if(query&&!searched&&i>=1&&menu(e)&&!choicesFor(e).some(visible)){
+       const inputs=[...menu(e).querySelectorAll('input[type=search],input[role=searchbox]')].filter(visible)
+       const input=inputs.length===1&&inputs[0]
+       if(input&&!input.value&&!unsafe(input)&&!cancelled()){
+         searched=true
+         input.focus()
+         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,query)
+         input.dispatchEvent(new Event('input',{bubbles:true}))
+         if(f)track(f,'portal search')
+         continue
+       }
+     }
      let options=choicesFor(e).filter(visible)
      if(!options.length){
        const added=lists().filter(n=>!before.has(n)&&n!==e)
@@ -316,6 +338,8 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    }
    return {options:[],close}
  }
+ const widget=e=>e.matches?.('.MuiSelect-select')?'Material UI':e.closest?.('.select__control,[class*="-control"]')?'React Select':
+   e.closest?.('mat-select,ng-select')?'Angular':e.tagName==='SELECT'?'Native select':e.getAttribute('role')==='combobox'?'ARIA combobox':'Other'
  const nativeOptions=e=>[...e.options].filter(o=>o.value&&!o.disabled&&!placeholder(o.text))
  const dropdowns=[]
  const norm=s=>tidy(s||'').normalize('NFKC').toLowerCase().replace(/[’'.]/g,'').replace(/[\s,()/-]+/g,' ').trim()
@@ -324,33 +348,71 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  const cache=globalThis.__glideSelections??={attempts:new Map(),committed:new WeakMap()}
  cache.ids??=new Map()
  cache.models??=new WeakMap()
+ cache.native??=new Map()
  cache.address??=new Map()
- const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id])
+ const identityKey=(e,label)=>JSON.stringify([expectedURL,label,e.name,e.id,e.closest?.('section,fieldset')?.querySelector?.('legend,h2,h3')?.textContent])
  const attemptKey=f=>JSON.stringify([expectedURL,f.context,f.ordinal,f.label,f.type,f.value])
- const prompt=e=>e.closest(combine(adapter.field,'[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]'))
+ const prompt=e=>e.closest(combine(adapter.field,'.MuiInputBase-root,ng-select,mat-form-field,[data-automation-id=multiSelectContainer],[data-automation-id^="formField-"],.select__control,[class*="-control"],.select__container,.form-group,.field,[data-field]'))
  const selected=e=>{
    const node=prompt(e)?.querySelector('[data-automation-id=selectedItem],[data-automation-id=selectedItemList] [data-automation-id=promptOption],.select__single-value,[class*="-singleValue"],[class*="-multiValue"],.select2-selection__rendered')
    return node&&tidy(txt(node))&&!placeholder(txt(node))?node:null
  }
  const model=e=>{
    let box=prompt(e)
+   if(!box&&e.ownerDocument&&e.parentElement?.querySelectorAll?.('[role=combobox]').length===1&&e.parentElement.querySelector(':scope > input[type=hidden]'))box=e.parentElement
    if(!box)return
    // React Select places its form input beside the control, outside it.
    if(box.matches?.('.select__control,[class*="-control"]')&&!box.querySelector('input[type=hidden]')&&
      box.parentElement?.querySelectorAll('[role=combobox]').length===1&&box.parentElement.querySelector(':scope > input[type=hidden]'))box=box.parentElement
-   const fields=box.querySelectorAll('input[type=hidden]')
+   const fields=box.querySelectorAll('input[type=hidden],input.MuiSelect-nativeInput')
    if(fields.length===1)return fields[0]
    return [...fields].find(n=>n.name&&n.name===e.name)
  }
  const registered=(e,f)=>{
    const hidden=model(e),expected=cache.ids.get(identityKey(e,f.label))
    if(hidden&&hidden.value&&(!expected||hidden.value===expected))cache.models.set(hidden,hidden.value)
-   return e.getAttribute('aria-expanded')!=='true'&&valueText(e).toLowerCase()===tidy(f.value).toLowerCase()&&
+   return e.getAttribute('aria-expanded')!=='true'&&matchesLookup(valueText(e),f)&&
      (!hidden||!!hidden.value&&(!expected||expected===hidden.value))
+ }
+ const terms=f=>['skills','programming','languages'].includes(f.kind)?f.value.split(/[,;\n]/).map(s=>s.trim()).filter(Boolean):[]
+ const chips=e=>[...(prompt(e)?.querySelectorAll?.('.select__multi-value__label,[class$="-MultiValueGeneric"],[data-automation-id=selectedItem]')||[])].map(n=>norm(txt(n)))
+ const multipleRegistered=(e,f)=>{
+   const values=terms(f).map(norm),labels=chips(e)
+   const fields=[...prompt(e).parentElement.querySelectorAll(':scope > input[type=hidden]')]
+   return values.length===labels.length&&values.every(s=>labels.includes(s))&&
+     (!fields.length||fields.length===values.length&&fields.every(n=>n.value)&&new Set(fields.map(n=>n.value)).size===values.length)
+ }
+ async function multiple(e,f,set){
+   const items=terms(f)
+   if(items.length>30||new Set(items.map(norm)).size!==items.length)return false
+   for(const [i,value] of items.entries()){
+     if(cancelled()||!e.isConnected||!visible(e)||chips(e).length!==i)return false
+     e.focus()
+     set(value)
+     let option
+     for(let j=0;j<30&&!cancelled();j++){
+       await wake(e.ownerDocument,100)
+       const list=menu(e)
+       if(loading(list))continue
+       if(!list||list.getAttribute('aria-multiselectable')!=='true')continue
+       const rows=choicesIn(list).filter(visible)
+       const matches=rows.filter(o=>norm(txt(o))===norm(value))
+       if(matches.length===1){option=matches[0];break}
+     }
+     if(!option||cancelled()||unsafe(option)||!option.isConnected)return false
+     track(f,'multi option')
+     choose(option)
+     for(let j=0;j<20&&!chips(e).includes(norm(value));j++)await delay(50)
+     if(!chips(e).includes(norm(value)))return false
+   }
+   e.blur()
+   await delay(120)
+   return !cancelled()&&multipleRegistered(e,f)
  }
  const committed=(e,f)=>{
    const chip=selected(e),hidden=model(e)
    if(e.getAttribute('aria-expanded')==='true'||e.getAttribute('aria-invalid')==='true')return false
+   if(terms(f).length>1)return multipleRegistered(e,f)
    const prior=cache.ids.get(identityKey(e,f.label))
    if(hidden&&(!hidden.value||prior&&prior!==hidden.value||!prior&&!chip&&cache.committed.get(e)!==hidden.value))return false
    if(hidden?.value)cache.models.set(hidden,hidden.value)
@@ -367,15 +429,17 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
  }
  const finish=async done=>{
    const used={}
-   for(const {e,f} of dropdowns){
+   for(let {e,f} of dropdowns){
      try{
      if(cancelled()||!e.isConnected||!visible(e)||getLabel(e)!==f.label||e.type==='submit')continue
+     e.scrollIntoView?.({block:'nearest'})
      const text=valueText(e)
      if(text&&!placeholder(text))continue
      const id=attemptKey(f)
      const attempts=cache.attempts.get(id)||0
      if(!f.explicit&&attempts>=2)continue
      cache.attempts.set(id,attempts+1)
+     track(f,attempts?'retry':'start',{retries:attempts})
      if(calendar(e)){
        const date=f.value,linked=e.getAttribute('aria-controls')
        if(!/^\d{4}-\d\d-\d\d$/.test(date)||!['gradDate','schoolStart','availability','endDate'].includes(f.kind)||unsafe(e)||attempts)continue
@@ -405,9 +469,25 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const doc=e.ownerDocument||document
        const selector=combine('[role=option],[data-automation-id=promptOption],li.ui-menu-item',adapter.option)
        const before=new Set([...doc.querySelectorAll(selector)].filter(visible))
+       const original=e,root=e.getRootNode?.()||doc,wrapper=prompt(e)
+       const reacquire=()=>{
+         if(e.isConnected)return true
+         const found=original.id?[byId(original,original.id)]:wrapper?.isConnected?[...wrapper.querySelectorAll('input')]:[]
+         const valid=found.filter(n=>n&&n.getRootNode()===root&&visible(n)&&lookup(n)&&n.name===original.name&&getLabel(n)===f.label)
+         if(valid.length!==1)return false
+         e=valid[0]
+         track(f,'reacquired')
+         return true
+       }
        const type=value=>{set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}))}
-       const region=f.kind==='state'&&f.alternatives?.find(s=>f.value.length===2?/^[A-Za-z ]{3,}$/.test(s):/^[A-Z]{2}$/.test(s))
-       const phrase=attempts&&region?region:attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
+       const region=f.kind==='state'&&f.alternatives?.find(s=>/^(?:[A-Z]{2}-)?[A-Z]{2,3}$/.test(f.value)?/^[A-Za-z ]{4,}$/.test(s):/^[A-Z]{2,3}$/.test(s))
+       const short=f.kind==='school'&&f.alternatives?.find(s=>s!==f.value&&s+' University'===f.value)
+       if(terms(f).length>1&&widget(e)==='React Select'){
+         try{if(await multiple(e,f,type)){done.push(f.index);cache.attempts.delete(id)}}
+         finally{if(e.isConnected&&!cancelled()&&terms(f).includes(e.value)){type('');e.blur()}}
+         continue
+       }
+       const phrase=attempts&&short?short:attempts&&region?region:attempts&&/^bachelor|^master/i.test(f.value)?f.value.split(/[’' ]/)[0]:f.value
        e.focus()
        const openFirst=(f.strategy==='open-first')!==!!attempts
        used[f.index]=openFirst?'open-first':'type-first'
@@ -424,20 +504,22 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
          while(Date.now()-start<7200&&!cancelled()){
            await wake(doc)
            if(cancelled())break
-           if(!e.isConnected||location.href!==expectedURL||e.value!==phrase||getLabel(e)!==f.label)break
+           if(!reacquire()||location.href!==expectedURL||e.value!==phrase||getLabel(e)!==f.label)break
            let options=choicesFor(e).filter(visible)
            const list=menu(e)
            if(loading(list)||loading(prompt(e)))continue
-           if(region&&!attempts&&!options.length&&Date.now()-start>1550){track(f,'retry with region alias');break}
            if(!list&&!e.hasAttribute?.('aria-controls')&&!e.hasAttribute?.('aria-owns')){
              const fresh=[...doc.querySelectorAll(selector)].filter(n=>visible(n)&&!before.has(n))
              const owners=new Set(fresh.map(n=>n.closest('[role=listbox]')||n.parentElement))
-             if(owners.size===1)options=fresh
+             if(owners.size===1){options=fresh;track(f,'portal')}
            }
+           if((short||region)&&!attempts&&!options.length&&Date.now()-start>2400){track(f,'retry with alias');break}
            if(mode.trace&&options.length)details[f.index].available=options.map(o=>tidy(txt(o)))
            const exact=options.filter(o=>tidy(txt(o)).toLowerCase()===tidy(f.value).toLowerCase())
            if(!exact.length&&Date.now()-start>=300){
-             const specific=options.filter(o=>f.equivalents?.some(s=>norm(s)===norm(txt(o))))
+             const specific=options.filter(o=>f.equivalents?.some(s=>norm(s)===norm(txt(o)))||
+               short&&norm(txt(o)).startsWith(norm(f.value)+' ')&&matchesLookup(txt(o),f))
+             if(!specific.length&&short&&options.some(o=>norm(txt(o)).startsWith(norm(f.value)+' ')))break
              exact.push(...(specific.length?specific:options.filter(o=>matchesLookup(txt(o),f))))
            }
            if(!exact.length&&list&&options.length&&scrolls<32&&list.scrollHeight>list.scrollTop+list.clientHeight+1){
@@ -450,8 +532,10 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
            const optionID=exact[0].getAttribute('data-value')||exact[0].getAttribute('data-id')
            if(optionID&&model(e))cache.ids.set(identityKey(e,f.label),optionID)
            const option=exact[0]
+           if(mode.trace)details[f.index].picked=tidy(txt(option))
+           option.scrollIntoView?.({block:'nearest'})
            const key=key=>e.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
-           if(attempts&&option.id&&list&&e.getAttribute('aria-expanded')==='true'){
+           if(attempts&&!(short||region)&&option.id&&list&&e.getAttribute('aria-expanded')==='true'){
              for(let k=0;k<Math.min(options.length,60)&&e.getAttribute('aria-activedescendant')!==option.id&&!cancelled();k++){
                key('ArrowDown')
                await delay(30)
@@ -460,15 +544,16 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
              if(!cancelled()&&active?.id===option.id&&list.contains(active)&&visible(active)&&!unsafe(active)&&
                 active.getAttribute('aria-disabled')!=='true'&&matchesLookup(txt(active),f)&&
                 (!optionID||(active.getAttribute('data-value')||active.getAttribute('data-id'))===optionID))key('Enter')
+             else if(!cancelled()&&option.isConnected&&visible(option)&&matchesLookup(txt(option),f)&&!unsafe(option))choose(option)
              track(f,'keyboard')
            }else {track(f,'pointer');choose(option)}
            for(let j=0;j<45&&!cancelled();j++){
              await delay(65)
-             if(!e.isConnected)break
+             if(!reacquire())break
              const hidden=model(e),chip=selected(e)
              if(e.getAttribute('aria-expanded')==='true'||hidden&&!hidden.value)continue
              if(hidden&&optionID&&hidden.value!==optionID)break
-             if(!chip&&!hidden&&(!matchesLookup(e.value,f)||choicesFor(e).some(o=>o.ownerDocument&&visible(o))))continue
+             if(!chip&&!hidden&&(!(e.value!==phrase||option.getAttribute('aria-selected')==='true')||!matchesLookup(e.value,f)||choicesFor(e).some(o=>o.ownerDocument&&visible(o))))continue
              if(chip&&!matchesLookup(txt(chip),f))break
              cache.committed.set(e,hidden?.value||e.value)
              break
@@ -478,7 +563,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
              e.blur?.()
              await delay(140)
            }
-           if(!cancelled()&&(!e.isConnected||committed(e,f))){
+           if(!cancelled()&&reacquire()&&committed(e,f)){
              done.push(f.index)
              cache.attempts.delete(id)
            }
@@ -493,10 +578,11 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        continue
      }
      if(!canOpen(e)||!f.choices.includes(f.value))continue
-     const {options,close}=await openChoices(e,f.value,f)
+     const {options,close}=await openChoices(e,f.value,f,f.search)
      const exact=options.filter(o=>visible(o)&&tidy(txt(o))===f.value)
      if(exact.length===1&&!cancelled()&&e.isConnected&&getLabel(e)===f.label&&
         !unsafe(exact[0])){
+       if(mode.trace)details[f.index].picked=tidy(txt(exact[0]))
        const item=exact[0],code=item.getAttribute('data-value')||item.getAttribute('data-id')
        if(code&&model(e))cache.ids.set(identityKey(e,f.label),code)
        if(attempts&&item.id&&e.getAttribute('aria-expanded')==='true'){
@@ -513,7 +599,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        }
        for(let i=0;i<15&&e.isConnected&&!registered(e,f)&&!cancelled();i++)await delay(65)
        e.blur?.()
-       if(!e.isConnected||registered(e,f)){done.push(f.index);cache.attempts.delete(id)}
+       if(e.isConnected&&registered(e,f)){done.push(f.index);cache.attempts.delete(id)}
        else close()
      }else close()
      }catch{track(f,'exception',{reason:'menu interaction error'})}
@@ -592,7 +678,23 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if(e.closest('form[role=search],nav,[role=search],footer,form[action*="newsletter" i],form[action*="subscribe" i]'))continue
    const resumeLabel=e.type==='file'&&resumePrompt(e)
    if(resumeLabel==='parser')continue
-   if(!resumeLabel&&e!==resumeInput&&!visible(e)&&!(e.type==='radio'&&radioShown(e))&&!(e.type==='file'&&!e.disabled&&!e.closest('[inert],[aria-hidden=true]')&&(e.labels?.[0]&&visible(e.labels[0])||fileWrapper(e))))continue
+   if(!resumeLabel&&e!==resumeInput&&!visible(e)&&!(lookup(e)&&selected(e)&&visible(prompt(e)))&&!(e.type==='radio'&&radioShown(e))&&!(e.type==='file'&&!e.disabled&&!e.closest('[inert],[aria-hidden=true]')&&(e.labels?.[0]&&visible(e.labels[0])||fileWrapper(e))))continue
+   const academic=adapter.education&&e.closest(adapter.education)
+   const employment=adapter.employment&&e.closest(adapter.employment)
+   const box=academic||employment||e.closest('fieldset,[role=group],section,[data-section]')
+   // Include already populated sections so later scans keep the same ordinal.
+   const index=sel=>[...e.getRootNode().querySelectorAll(sel)].filter(n=>!n.closest('[hidden],[inert],[aria-hidden=true]')).indexOf(box)+1
+   const education=(adapter.id==='greenhouse'||location.hostname.endsWith('.greenhouse.io'))&&e.id?.match(/^(?:school|degree|discipline|(?:start|end)-(?:year|month))--(\d+)$/)
+   const context=academic?'Education '+index(adapter.education):employment?'Work Experience '+index(adapter.employment):education?'Education '+(Number(education[1])+1):(box?.getAttribute?.('data-section')||txt(box?.querySelector('legend,h2,h3'))).slice(0,150)
+   const category=/education|academic|university|college/i.test(context)?'education':/employment|work experience|work history/i.test(context)?'employment':''
+   let ordinal=0
+   if(category){
+     if(!blocks.has(category))blocks.set(category,new Set())
+     const boxes=blocks.get(category)
+     boxes.add(box)
+     const explicit=Number(context.match(/(?:#|\s)(\d+)\s*$/)?.[1]||0)
+     ordinal=explicit?explicit-1:Math.max([...boxes].indexOf(box),category==='education'&&/previous|prior/i.test(context)?1:0)
+   }
    let label=resumeLabel||getLabel(e),choices=[],group=[e],manual=false
    if(!mode.verify&&(e.getAttribute('aria-invalid')==='true'||e.value&&e.type!=='checkbox'&&e.type!=='radio'&&e.validity?.valid===false))issues.push('Validation failed — '+(label||'Unlabeled control'))
    if(lookup(e)){
@@ -611,7 +713,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
      const text=valueText(e)
      if(!mode.verify&&text&&!placeholder(text)){
        const prior=cache.ids.get(identityKey(e,label))
-       if(prior&&model(e)?.value!==prior)issues.push('Check selection on site — '+label)
+       if(model(e)&&(!model(e).value||prior&&model(e).value!==prior))issues.push('Check selection on site — '+label)
        continue
      }
      choices=choicesFor(e).map(o=>tidy(txt(o)))
@@ -643,33 +745,17 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    if((!lookup(e)&&!custom(e)&&!['text','email','tel','url','number','textarea','date','month','radio','file','checkbox','select-multiple','select-one'].includes(e.type))||e.autocomplete?.startsWith('cc-'))manual=true
    const required=!!dateParts.get(e)?.required||e===resumeInput||group.some(n=>n.required||n.getAttribute('aria-required')==='true'||n.getAttribute('data-required')==='true'||n.getAttribute('aria-labelledby')?.split(/\s+/).some(id=>marked(document.getElementById(id))))||star.test(label)||marked(e.labels?.[0])||nearby(e).required||!!e.labels?.[0]?.querySelector('.required,[aria-label="required"]')
    if(!label||label.length>1000||e.type==='file'&&e.accept&&!e.accept.split(',').some(a=>['.pdf','application/pdf','*/*'].includes(a.trim().toLowerCase())))manual=true
-   const academic=adapter.education&&e.closest(adapter.education)
-   const employment=adapter.employment&&e.closest(adapter.employment)
-   const box=academic||employment||e.closest('fieldset,[role=group],section,[data-section]')
-   // Include already populated sections so later scans keep the same ordinal.
-   const index=sel=>[...e.getRootNode().querySelectorAll(sel)].filter(n=>!n.closest('[hidden],[inert],[aria-hidden=true]')).indexOf(box)+1
-   const education=(adapter.id==='greenhouse'||location.hostname.endsWith('.greenhouse.io'))&&e.id?.match(/^(?:school|degree|discipline|(?:start|end)-(?:year|month))--(\d+)$/)
-   const context=academic?'Education '+index(adapter.education):employment?'Work Experience '+index(adapter.employment):education?'Education '+(Number(education[1])+1):(box?.getAttribute?.('data-section')||txt(box?.querySelector('legend,h2,h3'))).slice(0,150)
-   const category=/education|academic|university|college/i.test(context)?'education':/employment|work experience|work history/i.test(context)?'employment':''
-   let ordinal=0
-   if(category){
-     if(!blocks.has(category))blocks.set(category,new Set())
-     const boxes=blocks.get(category)
-     boxes.add(box)
-     const explicit=Number(context.match(/(?:#|\s)(\d+)\s*$/)?.[1]||0)
-     ordinal=explicit?explicit-1:[...boxes].indexOf(box)+(/previous|prior/i.test(context)?1:0)
-   }
    const hint=(e.getAttribute('aria-describedby')?.split(/\s+/).map(id=>txt(byId(e,id))).join(' ')?.trim()||e.placeholder||'').slice(0,300)
    const attributes=[e.name,e.id,e.autocomplete,e.getAttribute('data-automation-id')].filter(Boolean).join(' ').slice(0,250)
    const component=[adapter.id||'universal',e.tagName,e.getAttribute('role'),!!e.getAttribute('aria-controls'),!!model(e),!!e.closest('[data-automation-id=multiSelectContainer]')].join('/')
-   entries.push({e,group,component,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:calendar(e)?e.type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
+   entries.push({e,group,widget:widget(e),component,context,ordinal,hint,attributes,part:dateParts.get(e)?.part,format:e.placeholder||'',label:label.trim().slice(0,1000),type:calendar(e)?e.type:lookup(e)?'lookup':custom(e)?'dropdown':e.type,choices,required,manual})
    }catch{issues.push('Unreadable control')}
  }
  if(missingResume&&!resumeInput&&!uploads.some(e=>e.files?.length||e.value)&&
     !entries.some(f=>f.type==='file'&&f.required&&/resume/i.test(f.label))){
    entries.push({label:'Resume',type:'resume-card',required:true,manual:true,choices:[]})
  }
- const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part).length>1}))
+ const fields=entries.map(({e,group,...f})=>({...f,manual:f.manual||entries.filter(x=>x.label===f.label&&x.context===f.context&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part).length>1}))
  if(!instructions){
    if(gate){
      const basics=new WeakMap()
@@ -721,7 +807,9 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        })()
      }
    }
-   const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick)
+   const waiting=f=>fields.some(n=>n.context===f.context&&n.ordinal===f.ordinal&&
+     (/^(?:country|country of residence)[ *:]*$/i.test(n.label)&&/^(state|province|city)/i.test(f.label)||/^(state|province)/i.test(n.label)&&/^city/i.test(f.label)))
+   const pending=fields.filter(f=>f.type==='dropdown'&&(f.required||mode.all)&&!f.manual&&!mode.quick&&!waiting(f))
    if(!pending.length)return scan
    return (async()=>{
      for(const f of pending){
@@ -729,10 +817,13 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        try{
        if(!canOpen(e)||!e.isConnected||location.href!==expectedURL){f.manual=true;continue}
        if(!f.choices.length||menu(e)?.scrollHeight>menu(e)?.clientHeight){
-         const {options,labels,close}=await openChoices(e)
+         const search=mode.queries?.find(q=>q.label===f.label&&q.context===f.context&&q.ordinal===f.ordinal)?.value
+         const {options,labels,close}=await openChoices(e,null,null,search)
+         if(search)f.search=search
          f.choices=labels||options.map(o=>tidy(txt(o)))
          close()
          await delay(60)
+         for(let i=0;i<10&&e.isConnected&&!visible(e);i++)await delay(40)
        }
        f.manual=!f.choices.length||new Set(f.choices).size!==f.choices.length
        }catch{f.manual=true}
@@ -745,14 +836,19 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
    const changed=[]
    for(const f of instructions){
      const found=entries.filter(x=>x.label===f.label&&(x.ordinal||0)===(f.ordinal||0)&&x.part===f.part&&x.type===f.type&&(x.context||'')===(f.context||''))
-     if(found.length!==1)continue
+     if(found.length!==1){if(found.length>1)changed.push(f.index);continue}
      const {e,group}=found[0]
-     if(!e.isConnected||e.getAttribute('aria-invalid')==='true'||e.validity?.valid===false&&!(f.type==='lookup'&&selected(e)))continue
+     if(!e.isConnected||e.getAttribute('aria-invalid')==='true'||e.validity?.valid===false||model(e)?.getAttribute?.('aria-invalid')==='true'){
+       changed.push(f.index);continue
+     }
      let ok=e.value===f.value
      if(f.type==='radio')ok=group[f.choices.indexOf(f.value)]?.checked
      if(f.type==='checkbox')ok=e.checked&&f.value==='Yes'
      if(f.type==='file')ok=e.files?.[0]?.name===f.value
-     if(f.type==='select-one')ok=tidy(e.selectedOptions?.[0]?.text||'')===f.value
+     if(f.type==='select-one'){
+       const code=cache.native.get(attemptKey(f))
+       ok=!!e.value&&(!code||code===e.value)&&tidy(e.selectedOptions?.[0]?.text||'')===f.value
+     }
      if(f.type==='select-multiple')ok=JSON.stringify([...e.selectedOptions].map(o=>tidy(o.text)).sort())===JSON.stringify(f.value.split('\n').sort())
      if(f.type==='dropdown')ok=registered(e,f)
      if(f.type==='lookup')ok=committed(e,f)
@@ -815,6 +911,7 @@ function inspectForm(expectedURL, instructions=null, resume=null, mode={}){
        const previous=e.value
        set.call(e,value)
        if(e.value!==value||!e.validity.valid){set.call(e,previous);continue}
+       if(e.type==='select-one')cache.native.set(attemptKey(f),value)
      }
    }
    e.dispatchEvent(new Event('input',{bubbles:true}))

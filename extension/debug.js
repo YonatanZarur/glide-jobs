@@ -4,6 +4,7 @@ const vocabulary=new Set(('first last legal preferred middle name address street
 const words=s=>String(s||'').toLowerCase().match(/[a-z]+/g)?.slice(0,30).map(x=>vocabulary.has(x)?x:'…').join(' ')||'—'
 const safeOption=s=>/^(?:CA|US-CA|California(?: \(CA\))?|B\.?[AS]\.?|Bachelor(?:['’]s)?(?: of (?:Arts|Science)| Degree)?|Master(?:['’]s)?(?: Degree)?|PhD|United States(?: of America)?|Select One)$/i.test(s)&&s.length<32?s:'…'
 export const fieldLog=f=>({
+ widget:f.widget,scope:f.locationScope,method:f.kind==='state'?'Subdivision equivalents':f.prediction?.decision?'Local semantic match':f.kind?'Profile or equivalent':'Answer matching',
  label:words(f.label),section:words(f.context),type:f.type,required:!!f.required,
  optionCount:f.choices?.length||0,options:f.choices?.slice(0,100).map(safeOption),
  strategy:f.prediction?.method||(['Profile','Learned mapping','Answer library','This job'].includes(f.source)?f.source:'rules'),

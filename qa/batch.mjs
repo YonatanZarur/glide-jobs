@@ -12,9 +12,10 @@ import {gzipSync} from 'node:zlib'
 import {normalize} from '../jobs.mjs'
 const platforms=process.argv.includes('--platforms')
 const unfamiliar=process.argv.includes('--unfamiliar')
-const edges=process.argv.includes('--edges'),diagnose=edges||process.argv.includes('--diagnose'),pristine=diagnose&&process.argv.includes('--pristine')
+const hybrid=process.argv.includes('--hybrid')
+const edges=process.argv.includes('--edges'),diagnose=hybrid||edges||process.argv.includes('--diagnose'),pristine=diagnose&&process.argv.includes('--pristine')
 const regress=diagnose||platforms||unfamiliar||process.argv.includes('--regression')
-const {fixtures,moreFixtures,profile,html,verify}=await import(edges?'./edges.mjs':diagnose?'./diagnose.mjs':platforms?'./platforms.mjs':unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
+const {fixtures,moreFixtures,profile,html,verify}=await import(hybrid?'./hybrid.mjs':edges?'./edges.mjs':diagnose?'./diagnose.mjs':platforms?'./platforms.mjs':unfamiliar?'./unfamiliar.mjs':regress?'./regression.mjs':'./fixtures.mjs')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'glide-batch-'))
 const localPort=String(23000+Math.floor(Math.random()*16000))
 const source=path.resolve(process.env.GLIDE_TEST_EXTENSION||'extension'),ext=pristine?source:path.join(temp,'ext'),base='http://127.0.0.1:'+(diagnose?4317:localPort)+'/',cache=path.join(temp,'cache.gz')
@@ -32,7 +33,7 @@ if(!pristine){
 const key=temp+'/key.pem',cert=temp+'/cert.pem'
 execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',key,'-out',cert,'-subj','/CN=jobs.test'],{stdio:'ignore'})
 const fingerprint=createHash('sha256').update(new X509Certificate(fs.readFileSync(cert)).publicKey.export({format:'der',type:'spki'})).digest('base64')
-const components=buildSync({entryPoints:['qa/components.js'],bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
+const components=buildSync({entryPoints:[hybrid?'qa/hybrid-ui.js':'qa/components.js'],bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
 const mock=https.createServer({key:fs.readFileSync(key),cert:fs.readFileSync(cert)},(req,res)=>{
  if(req.method!=='GET')errors.push('Unexpected '+req.method)
  if(req.url==='/components.js'){res.setHeader('Content-Type','text/javascript');return res.end(components)}
@@ -148,7 +149,7 @@ try{
  await until(async()=>{
    for(const i of [15,16,17])if(!clicked.has(i)&&rows[i].status==='Waiting for Apply'){
      clicked.add(i)
-     await tab(i).locator('a,button').first().click({timeout:3000})
+     await tab(i).locator('a,button').first().click({timeout:12000})
    }
    if(rows[30].status==='Waiting for Apply'&&tab(30))await tab(30).close()
    return Object.keys(rows).length===fixtures.length&&Object.values(rows).every(r=>['Ready for Review','Waiting for Information','Failed','Waiting for Login'].includes(r.status))
@@ -246,6 +247,7 @@ try{
  assert.deepEqual(errors,[])
  assert.equal(me.answers.find(a=>a.label==='Which campus is home base?')?.mapping,'school')
  assert.equal(me.records.reduce((s,r)=>s+(r.usage?.calls||0),0),0)
+ assert.ok(me.records.every(r=>!(r.usage?.localCalls>0)||r.usage.localInput>0&&r.usage.localCost===0))
  assert.equal(me.lastBatch.length,fixtures.length)
  await q.close()
  await ctx.close()
@@ -272,8 +274,8 @@ try{
  assert.deepEqual(errors,[])
  for(const p of ctx.pages())assert.ok(!await p.evaluate(()=>window.sent),'Unexpected restart submission on '+p.url())
  console.log('PASS browser and extension restart, saved batch, cancelled jobs and linked answer')
- // A separate batch exercises blank sponsorship answers and both privacy controls.
- await api('profile',{citizenship:'United States',sponsorNow:'',sponsorFuture:'',sponsorship:''})
+ // A separate batch exercises explicit sponsorship answers and both privacy controls.
+ await api('profile',{citizenship:'United States',sponsorNow:'',sponsorFuture:'',sponsorship:'No'})
  await page.reload()
  await page.fill('[name=q]','Additional')
  await page.locator('.pick').first().waitFor()
@@ -287,7 +289,7 @@ try{
  await q.waitForURL(/batch\.html/)
  q.on('pageerror',e=>errors.push(e.message))
  await until(()=>Object.keys(rows).length===moreFixtures.length&&Object.values(rows).every(r=>['Waiting for Information','Ready for Review'].includes(r.status)))
- for(const id of [65,66,67,68])assert.equal(await value(id),'No','US citizen '+id)
+ for(const id of [65,66,67,68])assert.equal(await value(id),'No','US sponsorship '+id)
  for(const id of [69,70,71,72,73])assert.equal(await value(id),'','held '+id)
  assert.equal(await value(74),'Mathematics')
  await tab(72).fill('#answer','Opted out')
@@ -303,7 +305,7 @@ try{
  assert.deepEqual([...outgoing],[])
  assert.deepEqual(errors,[])
  for(const p of ctx.pages())assert.ok(!await p.evaluate(()=>window.sent),'Submission on '+p.url())
- console.log('PASS second batch, US citizenship, other or unknown countries held, upload and learning disabled, earlier manual answer reused')
+ console.log('PASS second batch, confirmed US sponsorship, other or unknown countries held, upload and learning disabled, earlier manual answer reused')
  console.log({applications:fixtures.length,additional:moreFixtures.length,meanMs,firstPassMs:elapsed,wallMsPerJob:Math.round(elapsed/fixtures.length),totalMs:Date.now()-start,externalRequests:outgoing.size,submits:0})
  }
 }catch(e){

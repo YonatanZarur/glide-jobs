@@ -13,21 +13,24 @@ try{
  await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<main></main>'}))
  await page.goto('https://jobs.test/apply')
  const run=(fn,...args)=>page.evaluate(([source,args])=>eval('('+source+')')(...args),[String(fn),[page.url(),...args]])
- for(const kind of ['keyboard','virtual','react','wrong','cancel']){
+ for(const kind of ['keyboard','virtual','react','invalid','unregistered','wrong','cancel']){
    await page.reload()
    await page.evaluate(kind=>{
      document.body.innerHTML='<div class="field"><input required aria-label="University" role=combobox aria-controls=portal><input type=hidden id=model></div><div role=listbox id=portal style="height:42px;overflow:auto"></div>'
      const n=document.querySelector('input')
      const reveal=()=>portal.innerHTML='<div id=target role=option data-id=U42>Brandeis University</div>'
      const register=()=>{
+       if(kind==='unregistered'){n.ariaExpanded='false';portal.replaceChildren();return}
        model.value=kind==='wrong'?'bad':'U42'
        n.setAttribute('aria-expanded','false')
        portal.innerHTML=''
-       if(kind==='react'){
+       if(kind==='react'||kind==='invalid'){
+         if(kind==='react')n.required=false
          n.value=''
          n.insertAdjacentHTML('beforebegin','<span class="css-singleValue">Brandeis University</span>')
        }
      }
+     if(kind==='unregistered')model.remove()
      n.oninput=()=>{
        if(!n.value)return
        n.setAttribute('aria-expanded','true')
@@ -50,18 +53,45 @@ try{
    let result=await run(inspectForm,plan,null,{channel:'test'})
    if(kind==='keyboard'&&!result.done.length)result=await run(inspectForm,plan,null,{channel:'test'})
    if(!result.done.length&&kind==='keyboard')console.log(plan,result,await page.evaluate(()=>[document.body.innerHTML,document.querySelector('input').value,window.__glideSelections?.attempts.size]))
-   if(['cancel','wrong'].includes(kind)){
+   if(kind==='unregistered'){
+     assert.deepEqual(result.done,[])
+     assert.equal(await page.inputValue('[role=combobox]'),'')
+   }else if(['cancel','wrong'].includes(kind)){
      assert.deepEqual(result.done,[])
      if(kind==='cancel')assert.equal(await page.inputValue('#model'),'')
      else assert.ok((await run(inspectForm)).issues.length)
    }else{
      assert.deepEqual(result.done,[0],kind)
-     assert.deepEqual((await run(inspectForm,plan,null,{verify:true})).done,[0])
+     assert.deepEqual((await run(inspectForm,plan,null,{verify:true})).done,kind==='invalid'?[]:[0])
+     if(kind==='invalid')assert.equal(await page.locator('[role=combobox]').evaluate(n=>n.validity.valueMissing),true)
      assert.equal(await page.inputValue('#model'),'U42')
    }
    console.log('PASS',kind)
  }
  await page.reload()
+ await page.setContent('<div class=field><button aria-controls=picker aria-haspopup=listbox aria-required=true aria-label=State type=button>Select</button><input type=hidden name=state></div>')
+ await page.evaluate(()=>{
+   const b=document.querySelector('button')
+   b.onclick=()=>{
+     const panel=document.querySelector('#picker')
+     if(panel){panel.remove();b.ariaExpanded='false';return}
+     b.ariaExpanded='true'
+     const list=document.createElement('div')
+     list.id='picker';list.role='listbox';list.innerHTML='<input type=search>'
+     document.body.append(list)
+     list.oninput=e=>{if(e.target.value==='California')setTimeout(()=>{
+       list.insertAdjacentHTML('beforeend','<div role=option data-value=CA>California</div>')
+       list.querySelector('[role=option]').onclick=()=>{document.querySelector('[name=state]').value='CA';b.textContent='California';b.click()}
+     },320)}
+   }
+ })
+ const queries=[{label:'State',context:'',ordinal:0,value:'California'}]
+ const portal=await run(inspectForm,null,null,{queries})
+ const action=[resolve({...portal.fields[0],index:0},profile,[],'mock')]
+ assert.deepEqual((await run(inspectForm,action)).done,[0])
+ assert.equal(await page.inputValue('[name=state]'),'CA')
+ assert.deepEqual((await run(inspectForm,action,null,{verify:true})).done,[0])
+ console.log('PASS search field inside a delayed portal')
  for(const label of ['Continue','Save & Continue','Next Step','Review','Proceed','Continue Application']){
    await page.setContent('<form><input value="Jamie"><button type=submit>'+label+'</button></form>')
    assert.ok((await run(navigation,'next')).signature,label)

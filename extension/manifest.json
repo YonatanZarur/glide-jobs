@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glide Autofill",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Open and fill selected applications. Track steps and review each form before sending.",
   "action": {
     "default_popup": "popup.html",
