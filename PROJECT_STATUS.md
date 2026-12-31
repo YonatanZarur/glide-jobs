@@ -1,5 +1,12 @@
 # Glide autofill checkpoint
 
+## One-time live check · December 31, 2026
+
+- Tested local commit `2a08faa` on the live Sony Music Summer 2027 Los Angeles internship, Greenhouse posting 8965993002. The 1.12.0 popup ran in temporary Chrome for Testing with a synthetic profile, an isolated local server and site access restricted to the Greenhouse board. The temporary browser and account were removed. No real applicant data, uploads or submissions. Permission was for this test only.
+- Result was 6 retained out of 14 attempted fields in about 114 seconds. First name, last name, email, phone and both school years survived blur. Phone country, city, school, degree, discipline, both months and anticipated graduation date failed. No standalone state control was available. The extension accurately reported six fills. The browser exposed no named contact or education entries through FormData, so this verifies browser values only.
+- Glide had the school, degree, discipline and month answers but observed zero usable options. A month appeared during typing and was blank again afterward. Repeated searches often took 7.3 seconds each. Network controls blocked city autocomplete and email validation, so those services remain unverified. No separate blocked education requests were observed. Six local inference batches, 760 input tokens, no paid API usage.
+- Temporary evidence in `/private/tmp/glide-live.aNVJkL/` includes `report.json`, `education.png`, `contact.png` and `popup.png`. Next reproduce the live menu behavior locally, instrument opening, option discovery and focus, and avoid repeating identical empty searches. Retest on a live page only with new authorization. Mock results below do not establish live compatibility.
+
 ## 1.12.0 local checkpoint · December 31, 2026
 
 - Baseline 37d4de5 on `glide/local-semantic-batch`. Keep work local per the latest user request. No push or remote update.
