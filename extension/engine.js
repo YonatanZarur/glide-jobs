@@ -155,10 +155,10 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      }
      if(local.manual)return local
      const chosen=remote?{...remote,label:f.label,hint:f.hint,attributes:f.attributes,context:f.context}:local
-     const kind=fieldInfo(input,profile).name
+     const {name:kind,geo}=fieldInfo(input,profile)
      const row=f.ordinal?profile.education?.[f.ordinal-1]||{}:profile
-     const location=chosen.locationScope?{country:chosen.regionCountry}:row
-     const alternatives=['dropdown','lookup'].includes(f.type)?lookupOptions(chosen.value,kind,location):[]
+     const location=geo||(chosen.locationScope?{country:chosen.regionCountry}:row)
+     const alternatives=['dropdown','lookup'].includes(f.type)?lookupOptions(chosen.value,f.part==='month'?'gradMonth':kind,location):[]
      const equivalents=kind==='state'||kind==='degree'?variants(chosen.value||'',kind,location.country):[]
      return {...chosen,search:f.search,widget:f.widget,component:f.component,kind,part:f.part,alternatives,equivalents,required:f.required}
    }).filter(Boolean)
@@ -259,9 +259,13 @@ export function session(app,tab,email,job,guard=()=>true,approvedRoute='',report
      stage('WAITING_FOR_DEPENDENCY',waiting)
      stage('PENDING',result.plan.filter(f=>!f.value&&!waiting.includes(f)))
      const candidates=automatic(result.plan,attach).filter(f=>!waiting.includes(f)&&(attempted.get(identity(f))||0)<(f.document?1:2)).sort((a,b)=>rank(a)-rank(b))
-     // Rebuild the plan after each menu. Changes can invalidate every later control.
+     // Finish independent text fields before a slow menu can monopolize focus.
+     // Re-scan between menus and after changes to country, state or school.
+     const independent=candidates.filter(f=>['text','email','tel','url','number'].includes(f.type)&&
+       ['first','last','preferred','email','phone','schoolStart','gradDate'].includes(f.kind)&&
+       !(f.kind==='phone'&&candidates.some(n=>n.kind==='phoneCountry')))
      const boundary=candidates.findIndex(menu)
-     const ready=boundary<0?candidates:candidates.slice(0,boundary||1)
+     const ready=boundary<0?candidates:independent.length?independent:candidates.slice(0,boundary||1)
      const needsMenus=quick&&request.fields.some(f=>f.type==='dropdown'&&(f.required||!['required','links'].includes(context.profile.scope))&&!f.choices.length&&!f.manual)
      if(automaticFill&&!ready.length&&waits<7&&(waiting.some(f=>!blocked(f))||request.issues?.some(s=>s.includes('pending fields')))){
        await new Promise(r=>setTimeout(r,Math.min(650,160+waits++*100)))

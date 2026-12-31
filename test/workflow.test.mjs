@@ -1,9 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {lookupOptions} from '../extension/choices.js'
 import {resolve,choice} from '../extension/answers.js'
 import {applicationURL,samePosting,session,automatic,selectedItems} from '../extension/engine.js'
 import {inspectSubmission} from '../extension/submit.js'
 import {inspectForm} from '../extension/form.js'
+
+test('education lookups match saved months and years without inventing a term',()=>{
+ const dates=lookupOptions('2028-09-12','gradDate',{})
+ assert.ok(dates.includes('September 2028')&&dates.includes('Sep 2028'))
+ assert.ok(!dates.includes('Fall 2028')&&!dates.includes('September')&&!dates.includes('2028'))
+ assert.ok(lookupOptions('September','schoolStart',{}).includes('09'))
+ assert.deepEqual(lookupOptions('2028','gradDate',{}),[])
+})
 
 test('contextual dropdown aliases choose a unique equivalent, never an invented answer',()=>{
  for(const [label,key,value,option] of [

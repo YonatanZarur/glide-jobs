@@ -3,6 +3,7 @@ import {chromium} from 'playwright'
 import {inspectForm} from '../extension/form.js'
 import {followSteps} from '../extension/steps.js'
 import {navigation} from '../extension/navigate.js'
+import {lookupOptions} from '../extension/choices.js'
 import {resolve} from '../extension/answers.js'
 import {profile} from './regression.mjs'
 const browser=await chromium.launch({channel:'chromium'})
@@ -67,6 +68,60 @@ try{
      assert.equal(await page.inputValue('#model'),'U42')
    }
    console.log('PASS',kind)
+ }
+ await page.reload()
+ for(const variant of ['browse','search','dead','foreign']){
+   await page.reload()
+   await page.setContent('<form><div><div class="select__control"><input role=combobox aria-label="Degree" aria-required=true aria-controls=old aria-expanded=false></div><input type=hidden name=degree></div><button>Submit</button></form>')
+   await page.evaluate(variant=>{
+     const field=document.querySelector('[role=combobox]'),control=field.parentElement
+     window.results={queries:[],opens:0,submits:0}
+     document.onsubmit=e=>{e.preventDefault();results.submits++}
+     function mount(){
+       if(variant==='dead'||document.querySelector('#fresh'))return
+       const list=document.createElement('div')
+       list.id='fresh';list.role='listbox'
+       list.innerHTML='<div role=option data-value=ba>Bachelor of Arts</div><div role=option data-value=bs>Bachelor’s Degree</div>'
+       document.body.append(list)
+       if(variant==='foreign')document.body.insertAdjacentHTML('beforeend','<input aria-controls=fresh>')
+       list.onclick=e=>{
+         const chip=document.createElement('span')
+         chip.className='select__single-value';chip.textContent=e.target.textContent
+         field.before(chip);field.value='';field.ariaExpanded='false'
+         document.forms[0].elements.degree.value=e.target.dataset.value
+         list.remove()
+       }
+     }
+     control.onpointerdown=e=>{
+       if(e.target!==control||variant==='dead')return
+       results.opens++;field.ariaExpanded='true'
+       if(variant!=='search')setTimeout(mount,45)
+     }
+     field.oninput=e=>{
+       if(!field.value)return
+       results.queries.push(field.value)
+       if(variant==='search'&&results.opens&&e.inputType==='insertText')setTimeout(mount,110)
+     }
+     field.onblur=()=>{field.ariaExpanded='false';field.value='';document.querySelector('#fresh')?.remove()}
+   },variant)
+   const {fields:[field]}=await run(inspectForm)
+   const value='Bachelor of Science'
+   const plan=[{...field,index:0,value,kind:'degree',alternatives:lookupOptions(value,'degree',{})}]
+   const start=Date.now()
+   const result=await run(inspectForm,plan,null,{trace:true})
+   const expected=['browse','search'].includes(variant)?[0]:[]
+   assert.deepEqual(result.done,expected,JSON.stringify(result))
+   if(variant==='dead'){
+     assert.deepEqual((await run(inspectForm,plan)).done,[])
+     assert.ok(Date.now()-start<3100,'dead menu blocked independent fields')
+   }
+   await page.getByRole('button').focus()
+   assert.deepEqual((await run(inspectForm,plan,null,{verify:true})).done,expected)
+   const data=await page.evaluate(()=>({...results,saved:new FormData(document.forms[0]).get('degree')}))
+   assert.equal(data.saved,expected.length?'bs':'')
+   assert.equal(data.submits,0)
+   if(expected.length)assert.deepEqual(data.queries,variant==='search'?[value]:[])
+   console.log('PASS menu',variant,Date.now()-start,'ms')
  }
  await page.reload()
  await page.setContent('<div class=field><button aria-controls=picker aria-haspopup=listbox aria-required=true aria-label=State type=button>Select</button><input type=hidden name=state></div>')

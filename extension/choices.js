@@ -62,6 +62,18 @@ export function variants(value,name,country){
 }
 export function lookupOptions(value,name,p){
  const alternatives=variants(value,name,p.country)
+ // Match the precision offered by an education selector. A date alone
+ // cannot identify a school's graduation term or academic cohort.
+ if(['schoolStart','gradDate'].includes(name)){
+   const date=/^(\d{4})-(0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.exec(value)
+   if(date){
+     const [,year,month]=date
+     const [long,short]=groups.gradMonth[Number(month)-1]
+     alternatives.push(long+' '+year,short+' '+year,month+'/'+year,year+'-'+month)
+   }else if(groups.gradMonth.some(([long])=>long===value)){
+     alternatives.push(...variants(value,'gradMonth'))
+   }
+ }
  if(name==='school'&&/^.{5,} University$/i.test(value))alternatives.push(value.replace(/ University$/i,''))
  if(name==='school'&&p.schoolLocation&&value===p.school)alternatives.push(value+', '+p.schoolLocation)
  if(name==='degree'){

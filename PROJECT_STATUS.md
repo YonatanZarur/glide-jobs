@@ -1,5 +1,12 @@
 # Glide autofill checkpoint
 
+## 1.13.0 local checkpoint · December 31, 2026
+
+- React Select now opens the control and checks linked and newly mounted option lists before filtering. A retry can switch to keyboard selection or an alias. Glide still requires registration and checks after blur and rerender. Independent contact and school text fields go first. Location variants use the relevant address and education dates support month and year without guessing an academic term.
+- Corrected a stale-list keyboard retry and a non-browser input event failure during testing. All ten final checks passed. Logs in /private/tmp/glide-suite.HnuWxK include 50 unit tests, controls, hybrid 10/10, diagnosis 10/10, regression 20/20, reload 10/10, 286 verified values in 28 simulated platform flows, 64+10 batch jobs with zero external requests or submissions, 15/15 known unfamiliar labels and semantic checks. The hybrid run used zero model calls on nine forms and five local calls (632 input tokens) on one. No paid model calls.
+- The browser read the saved degree via FormData after blur, ignored a foreign list, stopped after two dead-menu attempts in 2.43 seconds, and confirmed email was filled before the delayed state search. Local checks do not establish live Greenhouse compatibility.
+- Next wait for explicit permission for one live session. The temporary test harness /private/tmp/glide-live-next.NVDUah/run.mjs targets only the posting below with synthetic answers. Use Node 24 from the project directory in a TTY. Inspect retained chips, menu traces, timings and blocked requests, run check, then close. No real uploads or submissions. Reload unpacked 1.13.0 and refresh the dashboard before personal use. No push.
+
 ## One-time live check · December 31, 2026
 
 - Tested local commit `2a08faa` on the live Sony Music Summer 2027 Los Angeles internship, Greenhouse posting 8965993002. The 1.12.0 popup ran in temporary Chrome for Testing with a synthetic profile, an isolated local server and site access restricted to the Greenhouse board. The temporary browser and account were removed. No real applicant data, uploads or submissions. Permission was for this test only.
