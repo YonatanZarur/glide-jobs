@@ -1,6 +1,9 @@
 #!/bin/zsh
 cd "$(dirname "$0")" || exit 1
-if command -v node >/dev/null; then
+if [[ -x "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node" && ( -z "$(command -v node)" || "$(command -v node)" == /Applications/ChatGPT.app/* ) ]]; then
+  # The app-signed runtime cannot load the native ONNX module on macOS.
+  runtime="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node"
+elif command -v node >/dev/null; then
   runtime="$(command -v node)"
 elif [[ -x /Applications/ChatGPT.app/Contents/Resources/node ]]; then
   runtime=/Applications/ChatGPT.app/Contents/Resources/node

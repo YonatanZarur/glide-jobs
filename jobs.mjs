@@ -1,3 +1,4 @@
+import {recommendation,relatedTitles} from './recommend.mjs'
 import {states} from './extension/choices.js'
 import fs from 'node:fs'
 import { gzipSync, gunzipSync } from 'node:zlib'
@@ -92,7 +93,7 @@ export function normalize(j,s){
   return {id:identity(url),url,title,slug:s.slug,sector:s.sector,company:names[s.slug]||j.company_name||s.slug[0].toUpperCase()+s.slug.slice(1),location,description,type,mode,min:annual?min:0,max:annual?max:0,sponsor,years,level:intern?'Student':graduate||/\b(junior|jr|associate|analyst i)\b/i.test(title)?'Entry level':senior?'Senior':'Other',graduate,posted:j.first_published||j.publishedAt||j.updated_at,deadline:j.application_deadline?.slice(0,10)||deadlineFromText(description)}
 }
 export let jobs=new Map(), refreshing=false, lastUpdate=0
-const cache='.data/listings.gz'
+const cache=process.env.GLIDE_CACHE||'.data/listings.gz'
 export function loadCache(){
   if(fs.existsSync(cache))try{
     const data=JSON.parse(gunzipSync(fs.readFileSync(cache)))
@@ -212,7 +213,9 @@ export function search(f={},state={}){
   const peers=new Set(peerGroups.filter(g=>g.some(c=>favorites.has(c))).flat())
   const major=words(profile.major||'').filter(w=>!/^engineering$/.test(w))
   const today=new Date().toISOString().slice(0,10),now=Date.now()
-  const examples=records.filter(r=>r.kind!=='saved')
+  const examples=profile.historyWeight==='off'?[]:records
+  const related=f.related&&profile.first?relatedTitles(f.q,profile,examples):null
+  const evaluate=f.personalize&&profile.first?recommendation(profile,examples,state.resumeText):null
   const companies=new Set([...(profile.companies||[]),...examples.map(r=>r.company)].map(key).filter(Boolean))
   const sectors=new Set(sources.filter(s=>companies.has(s.slug)||companies.has(key(names[s.slug]||''))).map(s=>s.sector))
   for(const company of companies){
@@ -222,12 +225,21 @@ export function search(f={},state={}){
   }
   const terms=new Set(examples.flatMap(r=>words(r.title)))
   const themes=families.filter(p=>examples.some(r=>p.test(r.title)))
-  const applied=new Set(records.filter(r=>r.kind==='applied').map(r=>r.id))
+  const applied=new Set(records.filter(r=>r.kind==='applied'||r.queued).map(r=>r.id))
   const candidates=[]
+  // Canonical requisitions deduplicate Workday locale/apply URLs without
+  // merging distinct positions with the same title.
+  const posting=j=>{
+    if(!j.url||!j.url.includes('.myworkdayjobs.com'))return j.id
+    const u=new URL(j.url)
+    const parts=u.pathname.replace(/^\/[a-z]{2}-[A-Z]{2}\//,'/').match(/^\/([^/]+)\/job\/(?:[^/]+\/)*[^/]*_([a-z0-9-]+)(?:\/apply(?:\/applyManually)?)?\/?$/i)
+    return parts?u.host+'/'+parts[1]+'/'+parts[2]:j.id
+  }
+  const seenJobs=new Set(records.filter(r=>applied.has(r.id)).map(posting))
   for(const j of jobs.values()){
     if(Number(f.days)>0&&!(Date.parse(j.posted)>=Date.now()-86400000*Number(f.days)))continue
     if(applied.has(j.id)||j.deadline&&j.deadline<today)continue
-    if(!matches(f.q,j)||f.location&&!locationMatch(f.location,j.location))continue
+    if(!matches(f.q,j)&&!related?.(j)||f.location&&!locationMatch(f.location,j.location))continue
     if(f.type&&f.type!=='Both'&&f.type!==j.type||f.mode&&f.mode!==j.mode||f.level&&f.level!==j.level||f.min&&j.max<Number(f.min)||f.year&&!j.years.includes(f.year)||f.sponsor&&j.sponsor!==f.sponsor)continue
     const company=employer(j.company),target=favorites.has(company)
     if(f.target&&(f.target==='*'?!target:company!==employer(f.target)))continue
@@ -259,7 +271,12 @@ export function search(f={},state={}){
     else if(sectors.has(j.sector))score+=10
     if(themes.some(p=>p.test(j.title)))score+=22
     score+=words(j.title).filter(w=>terms.has(w)).length*12
-    candidates.push({j,score,target:target&&!unsuitable,company})
+    const canonical=posting(j)
+    if(seenJobs.has(canonical))continue
+    seenJobs.add(canonical)
+    const match=evaluate?.(j,{target,location:profile.location&&locationMatch(profile.location,j.location)})
+    if(match)score+=match.score-60*match.warnings.length
+    candidates.push({j:match?{...j,match}:j,score,target:target&&!unsuitable,company})
   }
   const recent=(a,b)=>Date.parse(b.j.posted)-Date.parse(a.j.posted)||a.j.id.localeCompare(b.j.id)
   if(f.sort==='Newest') candidates.sort(recent)

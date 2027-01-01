@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {resolve} from '../answers.mjs'
-import {classify,optionsFor,accumulate} from '../match.mjs'
+import {interpret} from '../answers.mjs'
 import {inspectForm} from '../extension/form.js'
 const state={profile:{first:'Ada',phone:'5551234567',scope:'links',linkedin:'https://example.org/ada',resume:{name:'cv.pdf'}},answers:[
  {label:'Current or most recent employer',value:'MockCo',scope:''},
@@ -9,36 +9,29 @@ const state={profile:{first:'Ada',phone:'5551234567',scope:'links',linkedin:'htt
  {label:'Why this company?',value:'Only A',scope:'jobA'}
 ]}
 const field=(label,type='text',choices=[])=>({label,type,choices,required:true})
-const config={rates:[1,2],url:'https://mock.invalid',model:'mock'}
 test('known fields, prior answers, links, and scoped answers bypass model even if configured',async()=>{
- let calls=0
+
  for(const [label,value] of [['Please enter your first name: *','Ada'],['Mobile phone number','5551234567'],['What is your notice period?','Two weeks'],['Who is your current or most recent employer?','MockCo'],['LinkedIn Profile URL',state.profile.linkedin],['Why this company?','Only A']]){
    const f=field(label)
    assert.equal(resolve(f,state.profile,state.answers,'jobA').value,value)
-   await classify(label,optionsFor(f,state,'jobA'),config,()=>{calls++})
+
  }
- assert.equal(calls,0)
+
  assert.equal(resolve(field('Why this company?'),state.profile,state.answers,'jobB').value,'')
  assert.equal(resolve(field('First name of reference'),state.profile,state.answers,'jobA').value,'')
  assert.equal(resolve(field('Notice period','select-one',['3 weeks']),state.profile,state.answers,'jobA').value,'')
 })
-test('model may select an index only, receives no profile values, and usage stays with the job',async()=>{
+test('unmatched labels cannot contact a configured provider or invent a response',async t=>{
+ const previous=global.fetch,env={...process.env}
+ let calls=0
+ process.env.GLIDE_AI_URL='https://mock.invalid'
+ process.env.GLIDE_AI_MODEL='mock'
+ global.fetch=async()=>{calls++;throw Error('unexpected network')}
+ t.after(()=>{global.fetch=previous;for(const k of ['GLIDE_AI_URL','GLIDE_AI_MODEL'])if(k in env)process.env[k]=env[k];else delete process.env[k]})
  const f=field('Usual time before you could leave work?')
- const opts=optionsFor(f,state,'jobA')
- assert.ok(opts.length)
- const job={},other={}
- for(const text of ['1','invented answer','0','999']){
-   const result=await classify(f.label,opts,config,async(url,init)=>{
-     assert.doesNotMatch(init.body,/Ada|MockCo|5551234567|Only A|Two weeks|cv.pdf/)
-     return {ok:true,json:async()=>({choices:[{message:{content:text}}],usage:{prompt_tokens:10,completion_tokens:2}})}
-   })
-   assert.equal(result.suggestion,text==='1'?opts[0]:null)
-   accumulate(job,result.usage)
- }
- assert.equal(job.usage.calls,4);assert.equal(job.usage.input,40);assert.equal(job.usage.output,8)
- assert.equal(job.usage.cost,56/1e6);assert.equal(other.usage,undefined)
- const failed=await classify(f.label,opts,config,async()=>{throw Error()})
- assert.equal(failed.usage.missing,1);assert.equal(failed.suggestion,null)
+ f.prediction=await interpret(f)
+ assert.equal(resolve(f,state.profile,state.answers,'jobA').value,'')
+ assert.equal(calls,0)
 })
 test('mock native dropdown, file input and unknown question fill only reviewed fields without submitting',async t=>{
  const url='https://mock.invalid/jobs/5'

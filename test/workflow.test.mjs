@@ -1,9 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {equivalent} from '../extension/options.js'
+import {lookupOptions} from '../extension/choices.js'
 import {resolve,choice} from '../extension/answers.js'
 import {applicationURL,samePosting,session,automatic,selectedItems} from '../extension/engine.js'
 import {inspectSubmission} from '../extension/submit.js'
 import {inspectForm} from '../extension/form.js'
+
+test('education lookups match saved months and years without inventing a term',()=>{
+ const dates=lookupOptions('2028-09-12','gradDate',{})
+ assert.ok(dates.includes('September 2028')&&dates.includes('Sep 2028'))
+ assert.ok(!dates.includes('Fall 2028')&&!dates.includes('September')&&!dates.includes('2028'))
+ assert.ok(lookupOptions('September','schoolStart',{}).includes('09'))
+ assert.deepEqual(lookupOptions('2028','gradDate',{}),[])
+})
+
+test('paired graduation date windows use school context and preserve uncertain dates',()=>{
+ const profile={country:'United States',schoolLocation:'Stanford, CA'}
+ const label='Please select your anticipated graduation date:*'
+ const choices=['Spring/Summer 2027','Spring/Summer 2028','Fall/Winter 2028','Grad date not listed']
+ const select=(date,p=profile)=>equivalent('graduation',date,choices,p,label)
+ assert.equal(select('2028-05-12'),'Spring/Summer 2028')
+ assert.equal(select('2028-10-10'),'Fall/Winter 2028')
+ assert.equal(select('2028-09-10'),'')
+ assert.equal(select('2028-01-10'),'')
+ assert.equal(select('2028-05-12',{}),'')
+ assert.equal(select('2028-05-12',{...profile,schoolCountry:'Australia'}),'')
+ assert.equal(select('2028-05-12',{term:'Fall'}),'Fall/Winter 2028')
+ assert.equal(select('2032-05-12'),'')
+ assert.ok(lookupOptions('2028-05-12','gradDate',profile,label).includes(choices[1]))
+ assert.ok(!lookupOptions('2028-05-12','gradDate',profile,'Graduation semester').includes(choices[1]))
+ assert.ok(lookupOptions('Spring 2028','gradDate',{},label).includes(choices[1]))
+})
 
 test('contextual dropdown aliases choose a unique equivalent, never an invented answer',()=>{
  for(const [label,key,value,option] of [
@@ -97,7 +125,7 @@ test('searchable Workday input selects only the exact visible suggestion',async 
  input.getAttribute=k=>k==='aria-controls'?'options':k==='aria-expanded'?'false':null
  input.focus=()=>{}
  const values=[]
- const options=['Computer Engineering','Mechanical Engineering'].map(innerText=>Object.assign(new Input(''),{innerText,click:()=>values.push(innerText)}))
+ const options=['Computer Engineering','Mechanical Engineering'].map(innerText=>Object.assign(new Input(''),{innerText,click(){values.push(innerText);this.getAttribute=k=>k==='aria-selected'?'true':null}}))
  document.getElementById=()=>({querySelectorAll:()=>input.value?options:[]})
  const field=inspectForm(url).fields[0]
  assert.equal(field.type,'lookup')

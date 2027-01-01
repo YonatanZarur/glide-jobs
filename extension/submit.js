@@ -3,6 +3,7 @@
 export function inspectSubmission(url,approved=null,reviewStep=false){
  if(location.href!==url)return {error:'Posting changed. Review on site.'}
  const manual={manual:true}
+ if(globalThis.__glideGate?.().blocked)return manual
  const shown=e=>e.checkVisibility({visibilityProperty:true,opacityProperty:true})&&e.getBoundingClientRect().width>0
  const frames=document.body?[...document.querySelectorAll('iframe')].filter(n=>shown(n)&&n.contentDocument?.location.origin===location.origin&&n.contentDocument.querySelector('form')):[]
  if(frames.length>1||frames.length&&document.querySelector('form'))return manual
@@ -13,7 +14,7 @@ export function inspectSubmission(url,approved=null,reviewStep=false){
  const agreement=/\bby (?:clicking|selecting|continuing|submitting|pressing)[^.]{0,180}\b(agree|consent|acknowledge|certify|authorize|attest)\b/i
  // Only the site's own visible submit action. Active verification always pauses.
  const verification=doc.body&&[...doc.querySelectorAll('[data-sitekey],iframe[src*="captcha" i],.g-recaptcha')].some(e=>shown(e)&&e.getBoundingClientRect().height>0&&!e.closest('.grecaptcha-badge'))
- if(verification||agreement.test(doc.body?.innerText||'')||form.method!=='post'||form.noValidate||button.formNoValidate||button.hasAttribute('formaction')||button.hasAttribute('formmethod')||
+ if(doc.querySelector('[aria-busy=true],form progress:not([value])')||verification||agreement.test(doc.body?.innerText||'')||form.method!=='post'||form.noValidate||button.formNoValidate||button.hasAttribute('formaction')||button.hasAttribute('formmethod')||
     new URL(form.action).origin!==location.origin||form.querySelector('iframe,[role=combobox]:not(input),[role=listbox]:not([hidden]),[contenteditable=true],input[type=password]')||
     doc.querySelector('[aria-invalid=true]')||doc.body&&[...doc.querySelectorAll('[role=alert],.field-error,.validation-error')].some(e=>shown(e)&&e.innerText.trim()))return manual
  const rows=[],hidden=[],seen=new Set()
@@ -68,7 +69,7 @@ export function inspectSubmission(url,approved=null,reviewStep=false){
    rows.push({label,name:e.name,value,text})
  }
  if(!rows.length&&reviewStep){
-   const heading=[...doc.querySelectorAll('h1,h2,[aria-current=step]')].find(h=>shown(h)&&/^review(?: your)? application$/i.test(h.innerText.trim()))
+   const heading=[...doc.querySelectorAll('h1,h2,[aria-current=step]')].find(h=>shown(h)&&/^(?:review(?: (?:your )?application)?|final review)$/i.test(h.innerText.trim()))
    const summary=form.querySelector('[data-automation-id=reviewSection],dl,[aria-label="Application summary"]')
    if(!heading||!summary||!shown(summary)||!summary.innerText.trim()||form.querySelector('input:not([type=hidden],[type=submit]),select,textarea'))return manual
    rows.push({label:'Application summary',text:summary.innerText,value:summary.innerText})

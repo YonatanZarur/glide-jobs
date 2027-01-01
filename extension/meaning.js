@@ -19,10 +19,10 @@ export function meaning(key,context=''){
  if(/^(are you |i am )?(legally )?(authorized|eligible) to work in (the )?(us|usa|united states)( of america)?$/.test(q))return {name:'authorized'}
  if(/^(can you|are you (legally )?(authorized|able) to) work in (the )?(us|united states) without (visa )?sponsorship (now (or|and) in the future)$/.test(q))return {name:'independentAuthorization'}
  if(/^(will you|do you) (now or in the future |currently or in the future )?(need|require) (employer |visa )?sponsorship (to work in (the )?(us|usa|united states)|for employment visa status in the united states)( now or in the future)?$/.test(q)&&q.includes('in the future'))return {name:'sponsorship'}
- if(/^(are you unwilling to relocate|are you unable to relocate|i am not willing to relocate)$/.test(q))return {name:'relocation',reverse:true}
+ if(/^(are you unwilling to relocate|i am not willing to relocate)$/.test(q))return {name:'relocation',reverse:true}
  if(/^i (am|m) (currently )?enrolled$/.test(q))return {name:'enrolled'}
  if(/^(what is your |your )?(current |primary )?(university|college|school) (name|you attend)$/.test(q)||/^what (school|college|university) (are you (currently )?attending|do you attend)$/.test(q))return {name:'school'}
- if(/^(are you|will you be) (currently )?enrolled (in|at) (a |an )?(college|university|college or university)$/.test(q))return {name:'enrolled'}
+ if(/^are you (currently )?enrolled (in|at) (a |an )?(college|university|college or university)$/.test(q))return {name:'enrolled'}
  if(/^(when|what date) (are you available to|can you) (begin|start)( work| your internship)?$/.test(q))return {name:'availability'}
  if(/^(are you|would you be) (willing|able|available) to (relocate|travel)$/.test(q)&&q.includes('willing'))return {name:q.endsWith('travel')?'travel':'relocation'}
  if(/^(which |what )?(technical skills|programming languages)( do you (know|use))?( select all that apply)?$/.test(q))return {name:q.includes('languages')?'programming':'skills'}

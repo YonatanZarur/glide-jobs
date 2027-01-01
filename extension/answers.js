@@ -1,4 +1,7 @@
-import {extraFields,perEmployer,documents} from './profile.js'
+import {locationFor,inference} from './evidence.js'
+import {intent,sensitive} from './intent.js'
+import {equivalent} from './options.js'
+import {extraFields,perEmployer,documents,mappingKeys} from './profile.js'
 import {meaning,near,dateValue} from './meaning.js'
 import {choice} from './choices.js'
 export {choice}
@@ -84,6 +87,13 @@ mappings.availability.push('when can you start','when would you be able to start
 mappings.sponsorship.push('will you now or in the future require employer sponsorship for employment authorization in the united states')
 mappings.referred.push('were you referred by a current employee')
 mappings.source.push('how did you hear about this opportunity')
+mappings.address.push('address','current address')
+mappings.school.push('institution','where are you pursuing your undergraduate education')
+mappings.degree.push('degree pursuing or received','degree received or pursuing')
+mappings.enrolled.push('currently attending','currently enrolled')
+mappings.gpa.push('overall cumulative gpa')
+mappings.skills.push('relevant skills')
+mappings.certifications.push('certifications')
 const aliases=new Map(Object.entries(mappings).flatMap(([name,labels])=>labels.map(label=>[clean(label),name])))
 function alias(label){
  const key=clean(label).replace(/ is required$/,'').replace(/^please (?:enter|provide|select|indicate|list) (?:your )?/,'').replace(/^(what is|what.s) your /,'')
@@ -91,24 +101,56 @@ function alias(label){
 }
 export const bankKey=s=>alias(s)?'field:'+alias(s):'question:'+clean(s)
 export const specific=s=>/\b(our|us here|this|here|your interest|our company|interested in working|motivates you|recruiter|at our|relationship with|employed by|your connection|about us|why|previously|conflict|referral|referred|sponsor\w*|worked (at|for)|apply|applying|applied|position|opportunity|this country|the country|the role|relocate to|join|agreement\w*|non-compete)\b/i.test(s)&&!alias(s)
+// Sponsorship timing is separate from authorization and residency. Require a US question
+// or a single US listing location, and never treat a profile address as a work country.
+function sponsorshipField(label,location=''){
+ const q=label.replace(/\bu\.?s\.?(?:a\.?)?(?=\s|$)/g,'united states').replace(/[,()]/g,' ').replace(/\s+/g,' ').trim()
+ if(!/sponsor/.test(q))return
+ const explicit=/\bunited states\b/.test(q)
+ if(!explicit&&!/^(?:[\w .'-]+,\s*){0,2}(?:united states(?: of america)?|u\.?s\.?(?:a\.?)?)$/i.test(location.trim()))return
+ const prompt=q.replace(/ (?:to (?:continue )?work(?:ing)? )?in (?:the )?united states(?: of america)?(?= |$)/,'').replace('united states visa','visa')
+ if(/^will you need the company to sponsor a work visa$/.test(prompt))return 'sponsorship'
+ const m=prompt.match(/^(?:will|do|would) you (now or in the future |currently or in the future |in the future |currently |ever )?(?:need|require) (?:an? )?(?:(?:work|employment|immigration|employer|visa) )*sponsorship(?: for (?:an? )?(?:employment |work )?visa(?: status)?)?(?: (now or in the future|in the future|now|currently|at any point in the future))?$/)
+ if(!m||m[1]&&m[2])return
+ const timing=(m[1]||m[2]||'').trim()
+ if(/or in the future|ever/.test(timing))return 'sponsorship'
+ if(/in the future/.test(timing))return 'sponsorFuture'
+ if(/^(now|currently)$/.test(timing))return 'sponsorNow'
+ return 'sponsorship'
+}
 export function fieldInfo(f,p){
  const label=clean(f.label)
  const semantic=meaning(label,f.context)
+ const detail=intent({...f,section:f.section||f.context},p,semantic.reverse)
  const blocked=/\b(reference|referee|emergency contact|parent|guardian|supervisor|referrer)\b/i.test(f.context||'')
- const name=blocked?undefined:alias(label)||semantic.name||near(label,aliases)
- const manual=blocked||f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||(f.type==='checkbox'&&!['enrolled','fullStudent','age18','relocation','travel','returning','remote'].includes(name))||['manual','multi_value_multi_select'].includes(f.type)
- const include=p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio','website'].includes(name)
- return {name,manual,include,label,reverse:semantic.reverse}
+ let name=blocked?undefined:detail.group?detail.key:alias(label)||semantic.name||sponsorshipField(label,f.jobLocation)||detail.key||near(label,aliases)
+ if(detail.key==='conditionalGraduation'||detail.key==='conditionalDegree')name=detail.key
+ if(name==='undergraduateTranscript')name=p.transcriptLevel==='Undergraduate'?'transcript':undefined
+ if(name==='degreeCompleted'&&f.type!=='checkbox'&&!f.choices?.some(v=>/^yes$/i.test(v))&&label==='degree completed')name=undefined
+ if(name==='country'&&/phone/i.test(f.context||''))name='phoneCountry'
+ const geo=!blocked&&locationFor(f,p,label,name)
+ const fact=!blocked&&inference(label,p,f)
+ if(geo)name=geo.key
+ if(fact)name=fact.key
+ const otherAddress=!geo&&['city','country','state','zip','address','address2'].includes(name)&&!detail.group&&/permanent|preferred|job location|work location|university|school|college|education|employer|employment/i.test(f.context||'')
+ const manual=otherAddress||detail.manual||blocked||f.manual||!label||/password|secret|social security|\bssn\b|credit card|passport|tax id|bank account|verification code|captcha|signature|attestation|privacy policy|consent|terms of use|i (consent|certify|agree|acknowledge)/i.test(label)||(f.type==='checkbox'&&!['degreeCompleted','enrolled','fullStudent','age18','relocation','travel','returning','remote'].includes(name))||f.type==='manual'||f.type==='multi_value_multi_select'&&name!=='gpa'
+ const include=p.scope==='known'||p.scope==='all'||!!f.required||p.scope==='links'&&['linkedin','github','portfolio','website'].includes(name)
+ return {name,permit:sponsorshipField(label,f.jobLocation),geo,fact,manual,include,label,reverse:semantic.reverse,group:geo&&geo.scope!=='home'?geo.scope:detail.group,confidence:name?(detail.key===name?detail.confidence:1):0}
 }
 export function resolve(f,p,answers,id,company=''){
- const {name,manual,include,label,reverse}=fieldInfo(f,p)
+ const {name,geo,fact,manual,include,label,reverse,group,confidence}=fieldInfo(f,p)
  if(!include)return null
  const file=['file','input_file'].includes(f.type),resume=name==='resume'&&file
  const document=file&&documents.includes(name)?name:null
  if(manual||file&&!document)return {...f,manual:true,value:'',source:'Manual'}
- const key=name&&!reverse?'field:'+name:bankKey(label),localOnly=perEmployer.has(name)||specific(label)||(!name&&company.length>2&&label.includes(company.toLowerCase()))
+ const permit=['sponsorship','sponsorNow','sponsorFuture'].includes(name)&&sponsorshipField(label,f.jobLocation)
+ const key=name&&!reverse?'field:'+name:bankKey(label),localOnly=!!group||perEmployer.has(name)||!permit&&specific(label)||(!name&&company.length>2&&label.includes(company.toLowerCase()))
+ const recordKey=group?group+':'+(f.ordinal||0)+':'+(name||bankKey(label)):''
  const candidates=answers.filter(a=>{
+   if(a.recordKey||recordKey)return !!recordKey&&a.recordKey===recordKey&&a.scope===id
+   if(a.intent?.startsWith('US:'))return !!permit&&(a.intent==='US:'+name||a.intent==='US:sponsorship'&&a.value==='No'&&['sponsorNow','sponsorFuture'].includes(name))
    if(clean(a.label)===label||bankKey(a.label)===key)return true
+   if(name&&!reverse&&mappingKeys.includes(name)&&!a.mapping&&fieldInfo({label:a.label},p).name===name)return true
    const candidate=meaning(clean(a.label))
    return name&&candidate.name===name&&!!candidate.reverse===!!reverse
  })
@@ -118,34 +160,67 @@ export function resolve(f,p,answers,id,company=''){
  const values=new Set((exact.length?exact:pool).map(a=>a.value))
  const stored=values.size===1?[...values][0]:''
  let profile=document?p[document]?.name:name==='full'?(p.first&&p.last?p.first+' '+p.last:''):name&&!documents.includes(name)?p[name]:''
- if(name==='independentAuthorization')profile=p.authorized==='Yes'&&['Yes','No'].includes(p.sponsorship)?p.sponsorship==='Yes'?'No':'Yes':''
- if(name==='gradMonth')profile=p.gradDate
- if(name==='sponsorship'&&!profile){
-   if(p.sponsorNow==='Yes'||p.sponsorFuture==='Yes')profile='Yes'
-   else if(p.sponsorNow==='No'&&p.sponsorFuture==='No')profile='No'
+ if(group==='employment')profile=p.employment?.[f.ordinal||0]?.[name]||''
+ if(group==='education'&&f.ordinal)profile=p.education?.[f.ordinal-1]?.[name]||''
+ if(geo)profile=geo[name]||''
+ if(fact)profile=fact.value
+ if(name==='degreeCompleted'&&!/^(yes|no)$/i.test(profile))profile=''
+ if(name==='enrolledOrRecent')profile=p.enrolled==='Yes'&&f.choices?.filter(c=>/^yes [—–-] i am currently enrolled in a degree program(?:me)?$/i.test(c)).length===1?f.choices.find(c=>/^yes [—–-] i am currently enrolled/i.test(c)):''
+ if(name==='conditionalDegree')profile=p.enrolled==='Yes'?p.degree:''
+ if(name==='conditionalGraduation')profile=p.enrolled==='Yes'?p.gradDate:''
+ if(name==='state'&&/u\.?s\.? state/.test(label)&&!['us','usa','united states'].includes(clean(p.country||'')))profile=''
+ if(group==='education'&&/^\d{4}-\d\d-\d\d$/.test(profile)){
+   if(/date year/.test(label))profile=profile.slice(0,4)
+   if(/date month/.test(label))profile=dateValue(profile,f,'gradMonth')
  }
- if((name==='sponsorNow'||name==='sponsorFuture')&&!profile&&p.sponsorship==='No')profile='No'
+ if(!name&&p.permits?.length){
+   const match=label.match(/^(are you (?:legally )?authorized to work|do you currently require visa sponsorship|will you require visa sponsorship) in ([a-z ]+)$/)
+   const rows=match&&p.permits.filter(r=>clean(r.country||'')===match[2])
+   if(rows?.length===1)profile=rows[0][match[1].startsWith('are')?'authorized':match[1].startsWith('do')?'sponsorNow':'sponsorFuture']
+ }
+ if(name==='gradMonth')profile=p.gradDate
+ if(name==='gradDate'&&f.type==='lookup'&&!f.choices?.length&&!f.ordinal&&p.term&&profile)profile=p.term+' '+profile.slice(0,4)
+ if(name==='gpa'&&/undergraduate/i.test(label)&&!/^(?:ba|bs|bsc|bachelor)/i.test((p.degree||'').replaceAll('.','')))profile=''
+
+ let derived=''
+ if(!profile&&!stored&&['sponsorship','sponsorNow','sponsorFuture'].includes(name)){
+   const yes=[p.sponsorship,p.sponsorNow,p.sponsorFuture].includes('Yes')
+   if(name==='sponsorship'&&[p.sponsorNow,p.sponsorFuture].includes('Yes'))profile='Yes'
+   else if(!yes&&(p.sponsorship==='No'||p.sponsorNow==='No'&&p.sponsorFuture==='No'))profile='No'
+   if(profile)derived='Saved US sponsorship answers'
+
+ }
  if(name==='currentLocation'&&!profile&&p.city&&p.state)profile=p.city+', '+p.state
  if(name==='full'&&p.legalName)profile=p.legalName
  if(name==='year'&&!profile)profile=p.gradDate?.slice(0,4)
  if((perEmployer.has(name)||name==='coverLetter'&&p.forCompany)&&(!company||clean(company)!==clean(p.forCompany||'')))profile=''
  if(reverse)profile=profile==='Yes'?'No':profile==='No'?'Yes':''
  const mapped=pool.find(a=>a.mapping&&clean(a.label)===label)
- if(mapped&&!name&&Object.hasOwn(p,mapped.mapping)&&typeof p[mapped.mapping]==='string')profile=p[mapped.mapping]
+ if(mapped&&sensitive.test(label))return {...f,manual:true,value:'',source:'Confirm the answer on site'}
+ if(mapped&&!document&&!reverse&&!group)profile=Object.hasOwn(p,mapped.mapping)&&typeof p[mapped.mapping]==='string'?p[mapped.mapping]:''
  const select=value=>{
    if(!value)return ''
    if(f.type==='select-multiple'){
      const options=value.split(/[,;\n]/).map(s=>choice(s.trim(),f.choices,name))
      return options.every(Boolean)?[...new Set(options)].join('\n'):''
    }
-   return choice(dateValue(value,f,name),f.choices,name)
+   const formatted=dateValue(value,f,name)
+   const record=geo||p
+   const match=choice(formatted,f.choices,name,record.country)||equivalent(name==='gradDate'?'graduation':name,value,f.choices,record,label)
+   if(match)return match
+   if(name==='major'&&/^engineering sciences?$/i.test(value)&&/field of study|broad category/.test(label)){
+     const broad=f.choices.filter(c=>/^(general )?engineering$/i.test(c))
+     if(broad.length===1&&!f.choices.some(c=>/engineering/i.test(c)&&c!==broad[0]))return broad[0]
+   }
+   if(name==='degree'&&/^bachelor/i.test(value)&&f.choices?.includes('Undergraduate')&&!f.choices.some(c=>/bachelor/i.test(c)))return 'Undergraduate'
+   return ''
  }
  if(!profile&&name==='gradDate'&&stored&&!/^\d{4}-\d\d-\d\d$/.test(stored)&&!exact.length)return {...f,value:'',source:'Needs your answer'}
- let value=select(profile),source=mapped?'Learned mapping':'Profile'
- if(!file&&!mapped&&(!value||scoped.length||exact.some(a=>a.correct))&&(scoped.length||!profile||exact.length)){
+ let value=select(profile),source=mapped?'Learned mapping':derived||'Profile'
+ if(!file&&!mapped&&(!group||scoped.length)&&(!value||scoped.length||exact.some(a=>a.correct))&&(scoped.length||!profile||exact.length)){
    value=select(stored)
    source=scoped.length?'This job':'Answer library'
  }
  if(f.type==='checkbox'&&value!=='Yes')return {...f,value:'',manual:true,source:'Manual'}
- return {...f,value,document,resume,localOnly,source:value?source:'Needs your answer',unrecognized:!name&&!file&&!localOnly&&!pool.length}
+ return {...f,value,recordKey,document,resume,regionCountry:geo?.country,locationScope:geo?.scope,localOnly,confidence:value?confidence||1:0,source:value?source:'Needs your answer',unrecognized:!name&&!file&&!localOnly&&!pool.length}
 }
